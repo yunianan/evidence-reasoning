@@ -1,0 +1,114 @@
+@theme {
+  /* ---- 颜色：方向 B · 临床专业 ---- */
+  --color-navy: #1A3A5C;      /* 主色 深靛蓝 */
+  --color-paper: #F7F6F3;     /* 辅色 暖米白（2% 暖度） */
+  --color-mist: #E8EEF4;      /* 浅石青 */
+  --color-focus: #2563EB;     /* 强调 聚焦蓝 */
+
+  --color-crisis: #C0392B;    /* 危机 警示红 */
+  --color-pass: #1E7F5E;      /* 正常放行 诊断绿 */
+  --color-review: #E07B2A;    /* 待人工复核 琥珀橙 */
+  --color-progress: #6B7FA3;  /* 进行中 中性蓝灰 */
+
+  --color-ink: #111827;       /* 文字主色 */
+  --color-ink-sub: #6B7280;   /* 文字次色 */
+  --color-line: #DDE3EC;      /* 边框 */
+  --color-evidence: #EEF3FB;  /* 证据底 */
+
+  /* ---- 字体 ---- */
+  --font-sans: "PingFang SC", "Source Han Sans CN", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
+
+  /* ---- 字号三级体系（#19）：16 标题 / 14 正文 / 12 辅助 ---- */
+  --text-heading: 16px;   /* 卡片/面板标题，bold #111827 */
+  --text-body: 14px;      /* 正文、选项、字段值，#111827 */
+  --text-caption: 12px;   /* 辅助、标签、时间戳、ICD 编码，#6B7280 */
+
+  /* ---- 圆角：卡片 8 / 按钮 6 / 患者端气泡 16 ---- */
+  --radius-card: 8px;
+  --radius-btn: 6px;
+  --radius-bubble: 16px;
+
+  /* ---- 扁平化：不使用投影，靠 1px 边框分隔 ---- */
+  --shadow-card: none;
+  --shadow-bubble: none;
+
+  /* ---- 动效：极克制 ---- */
+  --ease-clinical: cubic-bezier(0.4, 0, 0.2, 1);
+  --animate-fade: fade 100ms ease-out;
+  --animate-expand: expand 150ms var(--ease-clinical);
+
+  @keyframes fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes expand {
+    from { opacity: 0; transform: translateY(-2px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 编码 / 分值 / 时间戳：等宽 + 表格数字，保证纵向对齐 */
+  .font-mono,
+  [class*="font-mono"] {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--color-focus) 18%, #FFFFFF);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-line);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #C9D2E0;
+  }
+
+  /* 动效偏好：一律降级为瞬时切换，无位移 */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
