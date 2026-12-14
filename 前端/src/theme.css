@@ -54,6 +54,17 @@
     -webkit-text-size-adjust: 100%;
   }
 
+  /* 最外层占满视口：100dvh 优先，100vh 回退（移动端虚拟键盘不遮罩） */
+  .app-viewport {
+    height: 100vh;
+  }
+
+  @supports (height: 100dvh) {
+    .app-viewport {
+      height: 100dvh;
+    }
+  }
+
   body {
     margin: 0;
     background-color: var(--color-paper);

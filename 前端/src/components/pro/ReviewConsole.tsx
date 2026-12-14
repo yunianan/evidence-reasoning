@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { ReviewPayload } from '../../lib/types';
+import type { ReviewCheck, ReviewPayload } from '../../lib/types';
 
 /* ------------------------------------------------------------------ *
  * 令牌类（全部来自 src/theme.css）
@@ -9,24 +9,24 @@ import type { ReviewPayload } from '../../lib/types';
  * ------------------------------------------------------------------ */
 
 const SUPPORT_THRESHOLD = 0.5;
-const CONFIDENCE_HIGH = 0.8;
-const CONFIDENCE_MID = 0.6;
+const SUPPORT_HIGH = 0.75;
 const NOTE_MIN_HEIGHT = 96;
 const NOTE_MAX_HEIGHT = 200;
 
-export type ConfidenceTone = 'high' | 'mid' | 'low';
+export type SupportTone = 'high' | 'mid' | 'low';
 
 function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
 }
 
-function confidenceTone(value: number): ConfidenceTone {
-  if (value >= CONFIDENCE_HIGH) return 'high';
-  if (value >= CONFIDENCE_MID) return 'mid';
+/** 证据支持度分段色阶：≥75% 绿、50–74% 琥珀、<50% 灰 */
+function supportTone(value: number): SupportTone {
+  if (value >= SUPPORT_HIGH) return 'high';
+  if (value >= SUPPORT_THRESHOLD) return 'mid';
   return 'low';
 }
 
-const CONFIDENCE_TEXT_CLASS: Record<ConfidenceTone, string> = {
+const SUPPORT_TEXT_CLASS: Record<SupportTone, string> = {
   high: 'text-pass',
   mid: 'text-[var(--color-review)]',
   low: 'text-ink-sub',
@@ -68,7 +68,14 @@ export default function ReviewConsole({
   const [planOpen, setPlanOpen] = useState<boolean>(true);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
 
-  /* #15 初始 96px，随内容增长，上限 200px */
+  // 会话隔离：切换患者（sessionId 变化）时重置草稿，避免跨患者复核状态残留
+  useEffect(() => {
+    setSelectedCandidateId(candidates.find((c) => c.primary)?.code ?? (candidates[0]?.code ?? null));
+    setCheckedSecondaryIds([]);
+    setNote('');
+  }, [sessionId, candidates]);
+
+  // 初始 96px，随内容增长，上限 200px
   useEffect(() => {
     const el = noteRef.current;
     if (!el) return;
@@ -95,25 +102,43 @@ export default function ReviewConsole({
   const handleSubmit = () => { onSubmit?.(buildPayload()); };
   const handleSaveDraft = () => { onSaveDraft?.(buildPayload()); };
 
-  /* 拆分主诊断候选 vs 次诊断 */
+  // 拆分主诊断候选 vs 次诊断候选（primary: false 归入次诊断）
   const primaryCandidates = candidates.filter((c) => c.primary !== false);
   const secondaryCandidates = candidates.filter((c) => c.primary === false);
+
+  // 选中候选的证据核对项：矛盾/缺证项置顶，先呈现矛盾证据再允许放行
+  const selectedEvidence = selectedCandidateId ? _evidence[selectedCandidateId] : undefined;
+  const sortedChecks: ReviewCheck[] = selectedEvidence
+    ? [...selectedEvidence.checks].sort((a, b) => {
+        const weight = (pass: boolean | 'pending') => (pass === true ? 1 : 0);
+        return weight(a.pass) - weight(b.pass);
+      })
+    : [];
+
+  // 存在矛盾（false）或缺证（pending）核对项时，未填写人工判断依据前不可一键批准
+  const hasUnresolved = !sortedChecks.length || sortedChecks.some((check) => check.pass !== true)
+    || checkedSecondaryIds.some((code) => !_evidence[code]?.checks.length
+      || _evidence[code].checks.some((check) => check.pass !== true));
+  const canRelease = selectedCandidateId !== null && (!hasUnresolved || note.trim().length > 0);
+
+  const checkIcon = (pass: boolean | 'pending') =>
+    pass === true ? '✓' : pass === false ? '✗' : '△';
+  const checkIconClass = (pass: boolean | 'pending') =>
+    pass === true ? 'text-pass' : pass === false ? 'text-crisis' : 'text-[var(--color-review)]';
 
   return (
     <section
       aria-label="诊断复核"
-      className="flex w-full flex-col gap-4 rounded-card border border-line bg-white p-5 text-sm leading-5 text-ink"
+      className="flex w-full flex-col gap-4 rounded-card border border-line bg-white p-3 text-sm leading-5 text-ink sm:p-5"
     >
-      {/* #19 顶部工具条 */}
+      {/* 顶部工具条 */}
       <header className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            {/* N-03 标题截断 */}
             <h2 className="shrink-0 whitespace-nowrap text-base font-bold leading-6 text-ink">
               诊断复核
             </h2>
             <span className="shrink-0 font-mono text-xs leading-4 text-ink-sub">{sessionId}</span>
-            {/* N-04 「待复核」填充色 pill 徽章：琥珀橙底浅字 */}
             <span
               className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium leading-4"
               style={{ background: '#FEF3C7', color: '#B45309' }}
@@ -129,27 +154,22 @@ export default function ReviewConsole({
         ) : null}
       </header>
 
-      {/* ── N-02 三栏 grid 布局 ── */}
-      {/* lg+: 220px | 1fr | 320px；小屏纵向堆叠 */}
+      {/* 三栏 grid 布局：lg+ 200px | 1fr | 460px；小屏纵向堆叠 */}
       <div
-        className="flex flex-col gap-4 lg:grid lg:items-start lg:gap-4"
-        style={{
-          gridTemplateColumns: '200px 1fr 460px',
-        } as React.CSSProperties}
+        className="flex flex-col gap-4 xl:grid xl:grid-cols-[minmax(170px,0.8fr)_minmax(220px,1.2fr)_minmax(250px,1fr)] xl:items-start"
       >
-        {/* ── 左栏：候选列表 ── */}
+        {/* 左栏：候选列表 */}
         <div className="flex flex-col gap-2" style={{ minWidth: 0 }}>
           <h3 className="text-xs font-medium leading-4 text-ink-sub">候选诊断</h3>
           <ul className="flex flex-col gap-1">
             {primaryCandidates.length === 0 ? (
-              /* #16 空状态虚线框 */
               <li className="rounded-btn border border-dashed border-line px-3 py-4 text-center text-xs leading-4 text-ink-sub">
                 暂无候选诊断
               </li>
             ) : (
               primaryCandidates.map((candidate) => {
                 const belowThreshold = candidate.support < SUPPORT_THRESHOLD;
-                const tone = confidenceTone(candidate.support);
+                const tone = supportTone(candidate.support);
                 const active = selectedCandidateId === candidate.code;
 
                 return (
@@ -174,7 +194,6 @@ export default function ReviewConsole({
                           : undefined
                       }
                     >
-                      {/* #12 编码 + 名称：break-words 防溢出 */}
                       <span className="flex flex-wrap items-baseline gap-2 break-words">
                         <span
                           className={cx(
@@ -184,7 +203,6 @@ export default function ReviewConsole({
                         >
                           {candidate.code}
                         </span>
-                        {/* #12 名称 16px bold */}
                         <span
                           className={cx(
                             'break-words text-base font-bold leading-6',
@@ -195,16 +213,14 @@ export default function ReviewConsole({
                         </span>
                       </span>
 
-                      {/* #12 置信度第二行语义色 */}
                       <span className="flex flex-wrap items-center gap-2 text-xs leading-4">
                         <span
                           className={cx(
-                            belowThreshold ? 'text-[#9CA3AF]' : CONFIDENCE_TEXT_CLASS[tone],
+                            belowThreshold ? 'text-[#9CA3AF]' : SUPPORT_TEXT_CLASS[tone],
                           )}
                         >
-                          置信度 {formatPercent(candidate.support)}
+                          证据支持度 {formatPercent(candidate.support)}
                         </span>
-                        {/* #13 低于阈值：灰色+斜体 */}
                         {belowThreshold ? (
                           <span className="italic text-[#9CA3AF]">低于阈值</span>
                         ) : null}
@@ -216,7 +232,6 @@ export default function ReviewConsole({
             )}
           </ul>
 
-          {/* #14 次诊断 checkbox，与主诊断区隔 20px */}
           {secondaryCandidates.length > 0 ? (
             <div className="mt-5 flex flex-col gap-1">
               <h3 className="text-xs font-medium leading-4 text-ink-sub">次诊断</h3>
@@ -247,17 +262,14 @@ export default function ReviewConsole({
             </div>
           ) : null}
 
-          {/* 底部说明行 */}
           <p className="mt-2 text-xs leading-4 text-ink-sub">支持度阈值 {SUPPORT_THRESHOLD}</p>
         </div>
 
-        {/* ── 中栏：证据面板 ── */}
-        {/* min-w-0 防止 flex/grid 子元素溢出 */}
-        <div className="flex min-w-0 flex-col gap-3">
+        {/* 中栏：证据面板 */}
+        <div className="flex min-w-0 flex-col gap-3 rounded-[10px] border border-line bg-[#FBFCFE] p-3">
           <h3 className="text-xs font-medium leading-4 text-ink-sub">支持证据</h3>
-          {selectedCandidateId && _evidence[selectedCandidateId] ? (
+          {selectedCandidateId && selectedEvidence ? (
             <div className="flex flex-col gap-3">
-              {/* 引用原文 blockquote */}
               <blockquote
                 className="break-words rounded-btn px-3 py-2 text-sm leading-5 text-ink"
                 style={{
@@ -265,52 +277,60 @@ export default function ReviewConsole({
                   background: 'var(--color-evidence)',
                 }}
               >
-                <p className="mb-1 break-words">{_evidence[selectedCandidateId].quote}</p>
+                <p className="mb-1 break-words">{selectedEvidence.quote}</p>
                 <footer className="text-xs leading-4 text-ink-sub">
-                  — {_evidence[selectedCandidateId].source}
+                  — {selectedEvidence.source}
                 </footer>
               </blockquote>
 
-              {/* 标准核对 */}
-              <ul className="flex flex-col gap-1">
-                {_evidence[selectedCandidateId].checks.map((check, idx) => {
-                  const icon =
-                    check.pass === true ? '✓' : check.pass === false ? '✗' : '△';
-                  const iconClass =
-                    check.pass === true
-                      ? 'text-pass'
-                      : check.pass === false
-                      ? 'text-crisis'
-                      : 'text-[var(--color-review)]';
+              {/* 标准核对：矛盾/缺证项置顶为"待补问"，并给出原话定位 */}
+              <ul className="flex flex-col gap-1.5">
+                {sortedChecks.map((check, idx) => {
+                  const unresolved = check.pass !== true;
                   return (
-                    <li key={idx} className="flex items-center gap-2 text-xs leading-4">
-                      <span className={cx('shrink-0 font-mono font-bold', iconClass)}>{icon}</span>
-                      <span className="break-words text-ink">{check.label}</span>
+                    <li key={idx} className="flex flex-col gap-0.5">
+                      <div className="flex items-center gap-2 text-xs leading-4">
+                        <span className={cx('shrink-0 font-mono font-bold', checkIconClass(check.pass))}>
+                          {checkIcon(check.pass)}
+                        </span>
+                        <span className="break-words text-ink">{check.label}</span>
+                        {check.pass === false ? (
+                          <span className="shrink-0 rounded-[3px] bg-[#FEE2E2] px-1 py-px text-[11px] leading-4 text-[#991B1B]">
+                            矛盾
+                          </span>
+                        ) : check.pass === 'pending' ? (
+                          <span className="shrink-0 rounded-[3px] bg-[#FCF3E7] px-1 py-px text-[11px] leading-4 text-[#8F5E10]">
+                            待补问
+                          </span>
+                        ) : null}
+                      </div>
+                      {unresolved && check.quote ? (
+                        <p className="ml-5 break-words text-[11px] leading-4 text-[#6B7280]">
+                          原话：「{check.quote}」
+                        </p>
+                      ) : null}
                     </li>
                   );
                 })}
               </ul>
             </div>
           ) : (
-            /* #16 空状态虚线框 */
             <div className="flex min-h-16 items-center justify-center rounded-btn border border-dashed border-line px-3 py-4">
-              <p className="text-xs leading-4 text-ink-sub">选择候选诊断后显示支持证据</p>
+              <p className="text-xs leading-4 text-ink-sub">
+                {selectedCandidateId ? '当前候选缺少证据记录' : '请选择候选诊断'}
+              </p>
             </div>
           )}
 
-          {/* 中栏结尾标记：左对齐 + 上分割线，像内容区自然结尾 */}
           <div className="mt-4 border-t border-line pt-3 text-left">
             <span className="text-xs leading-4 text-ink-sub">— 暂无更多记录 —</span>
           </div>
         </div>
 
-        {/* ── 右栏：操作区 ── */}
-        {/* min-w-0 + min-width 280px 防止内容被挤压逐字竖排 */}
+        {/* 右栏：操作区 */}
         <div
-          className="flex flex-col gap-3"
-          style={{ minWidth: '280px' }}
+          className="flex flex-col gap-3 rounded-[10px] border border-line bg-[#FBFCFE] p-3"
         >
-          {/* 主 / 次编码显示 */}
           {selectedCandidateId ? (
             <div className="rounded-btn border border-line bg-paper px-3 py-2">
               <p className="text-xs leading-4 text-ink-sub">主诊断编码</p>
@@ -330,12 +350,8 @@ export default function ReviewConsole({
             </div>
           ) : null}
 
-          {/* #15 备注 textarea：96px auto-grow 200px */}
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor={noteId}
-              className="text-xs font-medium leading-4 text-ink-sub"
-            >
+            <label htmlFor={noteId} className="text-xs font-medium leading-4 text-ink-sub">
               复核备注
             </label>
             <textarea
@@ -344,17 +360,17 @@ export default function ReviewConsole({
               value={note}
               rows={3}
               onChange={(event) => setNote(event.target.value)}
-              placeholder="补充复核意见（可选）"
-              style={{
-                minHeight: NOTE_MIN_HEIGHT,
-                maxHeight: NOTE_MAX_HEIGHT,
-                resize: 'none',
-              }}
+              placeholder={hasUnresolved ? '存在矛盾/缺证项，请补充人工判断依据后再放行' : '补充复核意见（可选）'}
+              style={{ minHeight: NOTE_MIN_HEIGHT, maxHeight: NOTE_MAX_HEIGHT, resize: 'none' }}
               className="w-full rounded-btn border border-line bg-white px-2.5 py-2 text-sm leading-5 text-ink outline-none transition-colors placeholder:text-[#9CA3AF] focus:border-focus"
             />
+            {hasUnresolved && !canRelease ? (
+              <p className="text-xs leading-4 text-[#8F5E10]">
+                需先处理上方"矛盾/待补问"项，或填写复核备注作为人工判断依据。
+              </p>
+            ) : null}
           </div>
 
-          {/* #17 操作按钮组（置于 L4 预览之前，主 CTA 始终可见） */}
           <footer className="flex flex-col gap-3">
             {/* 驳回 + 批准：批准更宽（1.6:1）体现默认流向 */}
             <div className="flex items-center gap-2">
@@ -368,26 +384,27 @@ export default function ReviewConsole({
               <button
                 type="button"
                 onClick={handleApprove}
-                className="h-11 flex-[1.6] rounded-btn text-sm font-medium leading-5 text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                disabled={!canRelease}
+                title={canRelease ? undefined : '存在矛盾/缺证项，请先补充复核备注'}
+                className="h-11 flex-[1.6] rounded-btn text-sm font-medium leading-5 text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45"
                 style={{ background: 'var(--color-navy)' }}
               >
                 批准并推进 L4 ✓
               </button>
             </div>
 
-            {/* 1px 分隔线 */}
             <div className="border-t border-line pt-3">
-              {/* #17 提交复核 + 保存草稿同行，各自 nowrap */}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleSubmit}
-                  className="h-11 flex-1 whitespace-nowrap rounded-btn text-sm font-medium leading-5 text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  disabled={!canRelease}
+                  title={canRelease ? undefined : '存在矛盾/缺证项，请先补充复核备注'}
+                  className="h-11 flex-1 whitespace-nowrap rounded-btn text-sm font-medium leading-5 text-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45"
                   style={{ background: 'var(--color-pass)' }}
                 >
                   提交复核
                 </button>
-                {/* #17 保存草稿：ghost，whitespace-nowrap 防截断 */}
                 <button
                   type="button"
                   onClick={handleSaveDraft}
@@ -399,11 +416,8 @@ export default function ReviewConsole({
             </div>
           </footer>
 
-          {/* N-07 L4 治疗计划预览区：浅背景与备注区明确区隔（置于最底部） */}
-          <div
-            className="flex flex-col gap-2 rounded-btn p-2"
-            style={{ background: '#F8F9FC' }}
-          >
+          {/* L4 治疗计划预览区 */}
+          <div className="flex flex-col gap-2 rounded-btn p-2" style={{ background: '#F8F9FC' }}>
             <button
               type="button"
               aria-expanded={planOpen}
@@ -425,7 +439,6 @@ export default function ReviewConsole({
             {planOpen ? (
               <div id={planPanelId} className="flex flex-col gap-2">
                 {therapyPreview.length === 0 ? (
-                  /* #16 空状态：1px 虚线边框 */
                   <div
                     className="flex min-h-16 items-center justify-center rounded-btn px-3 py-4"
                     style={{ border: '1px dashed var(--color-line)' }}
@@ -435,10 +448,7 @@ export default function ReviewConsole({
                 ) : (
                   <ul className="flex flex-col gap-2">
                     {therapyPreview.map((item, index) => (
-                      <li
-                        key={index}
-                        className="rounded-btn border border-line bg-white px-2.5 py-2"
-                      >
+                      <li key={index} className="rounded-btn border border-line bg-white px-2.5 py-2">
                         <p className="break-words text-sm leading-5 text-ink">
                           <span className="mr-1.5 font-mono text-xs leading-4 text-ink-sub">
                             L4-{String(index + 1).padStart(2, '0')}

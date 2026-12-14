@@ -1,35 +1,19 @@
-import { useState } from 'react';
 import type {
   ChatMessage,
-  ConfirmAction,
+  ConfirmationDecision,
   ConfirmPayload,
+  PatientConfirmation,
   ReferralPayload,
-  ScalePayload,
 } from '../lib/types';
-import ScaleCard from './ScaleCard';
-import ConfirmCard from './ConfirmCard';
+import ConfirmCard, { PatientConfirmationCard } from './ConfirmCard';
 import ReferralView from './ReferralView';
-
-export type MessageRole = ChatMessage['role'] | 'patient';
+import ChatAvatar from './ChatAvatar';
 
 export interface MessageBubbleProps {
   message: ChatMessage;
   status?: 'normal' | 'crisis';
-  onConfirmAction?: (action: ConfirmAction, edits?: Record<string, string>) => void;
-}
-
-type MessageKind = 'text' | 'scale' | 'confirm' | 'referral';
-
-/** 运行时读取 message 的最小结构，避免把契约绑死在某个具体判别联合上 */
-interface MessageShape {
-  id?: string;
-  role?: MessageRole;
-  kind?: MessageKind;
-  content?: string;
-  text?: string;
-  meta?: string;
-  payload?: unknown;
-  accumulated?: number;
+  onPatientDecision?: (decision: ConfirmationDecision) => void;
+  busy?: boolean;
 }
 
 const BODY_TEXT = 'text-[14px] leading-5 text-[#111827]';
@@ -38,86 +22,61 @@ const SUB_TEXT = 'text-[12px] leading-4 text-[#6B7280]';
 export default function MessageBubble({
   message,
   status = 'normal',
-  onConfirmAction,
+  onPatientDecision,
+  busy = false,
 }: MessageBubbleProps) {
-  const [pickedValue, setPickedValue] = useState<number | null>(null);
+  // 患者发言用统一 role: 'user'
+  const isPatient = message.role === 'user';
+  const content = message.text;
 
-  const msg = message as unknown as MessageShape;
-  const kind: MessageKind = msg.kind ?? 'text';
-  const isPatient = msg.role === 'user' || msg.role === 'patient';
-  const content = msg.content ?? msg.text ?? '';
-  const dotClass = status === 'crisis' ? 'bg-[#B42318]' : 'bg-[#1E7F5E]';
-
-  if (kind === 'scale') {
+  if (message.kind === 'confirm') {
+    const payload = message.payload as ConfirmPayload | PatientConfirmation;
+    if ('profile_summary' in payload) {
+      return <PatientConfirmationCard payload={payload} onDecision={onPatientDecision} busy={busy} />;
+    }
     return (
       <div className="w-full">
-        {msg.meta ? <p className={`mb-1 ${SUB_TEXT}`}>{msg.meta}</p> : null}
-        <ScaleCard
-          payload={msg.payload as ScalePayload}
-          accumulated={msg.accumulated}
-          onSelect={(v: number) => setPickedValue(v)}
-          onConfirm={(v: number | null) => {
-            if (v === null) return;
-            const action = { kind: 'scale', value: v } as unknown as ConfirmAction;
-            onConfirmAction?.(action);
-          }}
-        />
+        <ConfirmCard payload={payload} />
       </div>
     );
   }
 
-  if (kind === 'confirm') {
+  if (message.kind === 'referral') {
     return (
       <div className="w-full">
-        {msg.meta ? <p className={`mb-1 ${SUB_TEXT}`}>{msg.meta}</p> : null}
-        <ConfirmCard
-          payload={msg.payload as ConfirmPayload}
-          onSubmit={(action: ConfirmAction, edits?: Record<string, string>) => {
-            onConfirmAction?.(action, edits);
-          }}
-        />
-      </div>
-    );
-  }
-
-  if (kind === 'referral') {
-    return (
-      <div className="w-full">
-        {msg.meta ? <p className={`mb-1 ${SUB_TEXT}`}>{msg.meta}</p> : null}
-        <ReferralView payload={msg.payload as ReferralPayload} />
+        <ReferralView payload={message.payload as ReferralPayload} />
       </div>
     );
   }
 
   if (isPatient) {
     return (
-      <div className="flex w-full justify-end">
-        <div className="flex max-w-[70%] flex-col items-end gap-1">
-          {msg.meta ? <span className={SUB_TEXT}>{msg.meta}</span> : null}
+      <div className="flex w-full items-start justify-end gap-3">
+        <div className="flex max-w-[72%] flex-col items-end gap-1">
           <div
-            className={`whitespace-pre-wrap break-words rounded-[16px] bg-[#E8F0FD] px-4 py-[10px] ${BODY_TEXT}`}
+            className={`whitespace-pre-wrap break-words rounded-[16px] rounded-tr-[6px] bg-[#E8F0FD] px-4 py-[10px] shadow-[0_2px_8px_rgba(26,95,168,0.10)] ${BODY_TEXT}`}
           >
             {content}
           </div>
         </div>
+        <ChatAvatar role="patient" />
       </div>
     );
   }
 
   return (
-    <div className="flex w-full justify-start">
-      <div className="flex max-w-[70%] items-start">
-        <div className="flex min-w-0 flex-col gap-1">
-          {msg.meta ? <span className={SUB_TEXT}>{msg.meta}</span> : null}
-          <div
-            className={`whitespace-pre-wrap break-words rounded-[16px] border bg-paper px-4 py-[10px] ${BODY_TEXT} ${
-              status === 'crisis'
-                ? 'border-l-[3px] border-l-[#C0392B] border-line'
-                : 'border-l-[3px] border-l-[#1A5FA8] border-line'
-            }`}
-          >
-            {content}
-          </div>
+    <div className="flex w-full items-start justify-start gap-3">
+      <ChatAvatar role="doctor" />
+      <div className="flex max-w-[72%] min-w-0 flex-col gap-1">
+        <span className={`${SUB_TEXT} font-medium text-[#1A3A5C]`}>AI 循证助手</span>
+        <div
+          className={`whitespace-pre-wrap break-words rounded-[16px] rounded-tl-[6px] border bg-white px-4 py-[10px] shadow-[0_2px_10px_rgba(16,24,40,0.06)] ${BODY_TEXT} ${
+            status === 'crisis'
+              ? 'border-l-[3px] border-l-[#C0392B] border-[#E6DBDB]'
+              : 'border-l-[3px] border-l-[#1A5FA8] border-[var(--color-line)]'
+          }`}
+        >
+          {content}
         </div>
       </div>
     </div>

@@ -1,0 +1,11 @@
+Chat avatars designed by OpenMoji, the open-source emoji and icon project.
+OpenMoji 17.0: https://github.com/hfg-gmuend/openmoji/releases/tag/17.0.0
+
+Doctor: Man Health Worker, Medium Skin Tone
+https://github.com/hfg-gmuend/openmoji/blob/17.0.0/color/svg/1F468-1F3FD-200D-2695-FE0F.svg
+
+Patient: Woman, Medium Skin Tone
+https://github.com/hfg-gmuend/openmoji/blob/17.0.0/color/svg/1F469-1F3FD.svg
+
+The original artwork is used unchanged under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/

@@ -26,7 +26,6 @@ export interface LayerState {
 
 export type ChatMessageKind =
   | 'text'      // 纯文本
-  | 'scale'     // 量表答题
   | 'confirm'   // 画像确认卡
   | 'referral'  // 安全转介
   | 'review'    // 人工复核入口（专业端）
@@ -37,26 +36,8 @@ export interface ChatMessage {
   kind: ChatMessageKind
   text: string
   /** 结构化载荷（kind 对应） */
-  payload?: ScalePayload | ConfirmPayload | ReferralPayload
+  payload?: ConfirmPayload | PatientConfirmation | ReferralPayload
   ts: number
-}
-
-export interface ScaleOption {
-  label: string
-  value: number
-}
-
-export interface ScalePayload {
-  scale: string          // PHQ-9 / GAD-7 / ISI ...
-  scaleTitle: string
-  index: number          // 0-based
-  total: number
-  question: string
-  options: ScaleOption[]
-  /** 患者端提示文案（情感支持，轮换） */
-  supportLine?: string
-  /** 上一题已选值（供"上一题"回显） */
-  prevValue?: number
 }
 
 export interface ConfirmField {
@@ -72,6 +53,18 @@ export interface ConfirmPayload {
   impression: string
   disclaimer: string
   nextStep: string
+}
+
+export type ConfirmationDecision = 'continue' | 'revise' | 'pause'
+
+export interface PatientConfirmation {
+  title: string
+  profile_summary: string[]
+  scale_summary: string[]
+  initial_impression: string
+  disclaimer: string
+  next_step: string
+  actions: ConfirmationDecision[]
 }
 
 export interface ReferralPayload {
@@ -94,7 +87,13 @@ export interface ReviewCandidate {
 export interface ReviewEvidence {
   quote: string
   source: string         // 例如 "L2 访谈 · 第 4 轮 · 11:02"
-  checks: { label: string; pass: boolean | 'pending' }[]
+  checks: ReviewCheck[]
+}
+
+export interface ReviewCheck {
+  label: string
+  pass: boolean | 'pending'
+  quote?: string
 }
 
 export interface ReviewPayload {

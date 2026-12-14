@@ -1,9 +1,18 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReferralPayload } from "../lib/types";
 import { referral } from "../mock/scenario";
 
 interface ReferralViewProps {
   payload?: ReferralPayload;
+  onReturn?: () => void;
+  live?: {
+    urgent: boolean;
+    guidance: string;
+    saved: boolean;
+    busy: boolean;
+    error?: string;
+    onRetrySave: () => void;
+  };
 }
 
 const FOCUS =
@@ -28,7 +37,8 @@ function CheckIcon() {
   );
 }
 
-export default function ReferralView({ payload = referral }: ReferralViewProps) {
+export default function ReferralView({ payload = referral, onReturn, live }: ReferralViewProps) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [checked, setChecked] = useState<boolean[]>(() =>
     payload.safetyPlan.map(() => false),
   );
@@ -39,8 +49,18 @@ export default function ReferralView({ payload = referral }: ReferralViewProps) 
   const toggle = (index: number) =>
     setChecked((prev) => prev.map((v, i) => (i === index ? !v : v)));
 
+  const isLive = live !== undefined;
+  useEffect(() => {
+    if (isLive) headingRef.current?.focus();
+  }, [isLive]);
+
+  const headline = live
+    ? (live.urgent ? '安全转介 · 紧急评估' : '安全转介 · 专业评估')
+    : payload.headline;
+  const guidance = live ? live.guidance.split(/\n\s*\n/u).map((line) => line.trim()).filter(Boolean) : payload.guidance;
+
   return (
-    <main className="min-h-dvh bg-[#F6F7F9] px-4 py-6 sm:py-10">
+    <main className="min-h-0 flex-1 overflow-y-auto rounded-[12px] bg-[#F6F7F9] px-3 py-4 sm:px-4 sm:py-6">
       <section
         aria-labelledby="referral-headline"
         className="mx-auto w-full max-w-[560px] overflow-hidden rounded-card border border-line bg-white"
@@ -53,18 +73,20 @@ export default function ReferralView({ payload = referral }: ReferralViewProps) 
           />
           <h1
             id="referral-headline"
+            ref={headingRef}
+            tabIndex={isLive ? -1 : undefined}
             className={`text-[26px] font-semibold leading-[1.35] ${DEEP_RED}`}
           >
-            {payload.headline}
+            {headline}
           </h1>
           <p className={`mt-2 text-[13px] leading-5 ${DEEP_RED} opacity-80`}>
-            我们的团队会暂停评估，直到确认你安全。
+            {live ? '普通评估已暂停，请按照下方指引联系人工帮助。' : '转介界面示例'}
           </p>
         </div>
 
         <div className="px-5 pb-5 pt-5 sm:px-6">
           {/* 2. 热线区 */}
-          <section aria-labelledby="referral-hotline">
+          {!live && <section aria-labelledby="referral-hotline">
             <h2 id="referral-hotline" className={SECTION_TITLE}>
               可以立即联系
             </h2>
@@ -83,28 +105,28 @@ export default function ReferralView({ payload = referral }: ReferralViewProps) 
                 </li>
               ))}
             </ul>
-          </section>
+          </section>}
 
           {/* 3. 指引区 */}
-          <section aria-labelledby="referral-guidance" className="mt-6">
+          <section aria-labelledby="referral-guidance" className={live ? '' : 'mt-6'}>
             <h2 id="referral-guidance" className={SECTION_TITLE}>
-              请立即
+              {live ? '转介指引' : '请立即'}
             </h2>
             <ul className="mt-3 space-y-2.5">
-              {payload.guidance.map((line, i) => (
+              {guidance.map((line, i) => (
                 <li key={`${i}-${line}`} className="flex gap-3">
                   <span
                     aria-hidden="true"
                     className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-crisis"
                   />
-                  <p className="text-[14px] leading-7 text-ink">{line}</p>
+                  <p className="whitespace-pre-wrap break-words text-[14px] leading-7 text-ink">{line}</p>
                 </li>
               ))}
             </ul>
           </section>
 
           {/* 4. 安全计划区 */}
-          <section aria-labelledby="referral-plan" className="mt-6">
+          {!live && <section aria-labelledby="referral-plan" className="mt-6">
             <div className="flex items-baseline justify-between gap-3">
               <h2 id="referral-plan" className={SECTION_TITLE}>
                 安全计划
@@ -155,21 +177,39 @@ export default function ReferralView({ payload = referral }: ReferralViewProps) 
                 );
               })}
             </ul>
-          </section>
+          </section>}
 
           {/* 5. 底部说明 */}
           <footer className="mt-6 border-t border-line pt-4">
-            <p className="text-[12px] leading-5 text-ink-sub">
-              在安全得到保障之前，评估将暂停；本页面保持打开。危机解除后，你可以回到对话继续。
-            </p>
-            {payload.resumable && (
-              <div className="mt-3 flex justify-end">
+            {live && (
+              <>
+                <p role="status" className="text-[12px] leading-5 text-ink-sub">
+                  {live.saved ? '本次对话和转介记录已保存。' : '本次转介记录尚未保存。'}
+                </p>
+                {live.error && <p role="alert" className="mt-2 text-sm text-crisis">{live.error}</p>}
+              </>
+            )}
+            {(onReturn || (live && !live.saved)) && (
+              <div className="mt-3 flex flex-wrap justify-end gap-2">
+                {live && !live.saved && (
+                  <button
+                    type="button"
+                    onClick={live.onRetrySave}
+                    disabled={live.busy}
+                    className={`min-h-11 rounded-btn border border-line px-4 text-sm text-navy disabled:opacity-50 ${FOCUS}`}
+                  >
+                    {live.busy ? '正在保存…' : '重试保存'}
+                  </button>
+                )}
+                {onReturn && (
                 <button
                   type="button"
-                  className={`rounded-[6px] border border-line bg-white px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:border-ink-sub/40 hover:bg-[#F7F8FA] ${FOCUS}`}
+                  onClick={onReturn}
+                  className={`min-h-11 rounded-[6px] border border-line bg-white px-4 text-[13px] font-medium text-ink transition-colors hover:border-ink-sub/40 hover:bg-[#F7F8FA] ${FOCUS}`}
                 >
-                  回到对话
+                  {live ? '查看对话记录' : '返回访谈'}
                 </button>
+                )}
               </div>
             )}
           </footer>
