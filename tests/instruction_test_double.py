@@ -1,4 +1,4 @@
-from layers.layer3.instructions.turn_planner import TurnInstructionPlanner, TurnProposal
+from layers.layer4.planning.turn_planner import TurnInstructionPlanner, TurnProposal
 
 
 class ControlledTreatmentModel:

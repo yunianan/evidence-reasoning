@@ -43,10 +43,10 @@ def fake_ask_llm(prompt, model="deepseek-chat", temperature=0, **_kwargs):
 llm_client.ask_llm = fake_ask_llm
 
 # 直接替换实际调用点，避免模块已加载时保留旧的函数绑定。
-import layers.layer5.reviewer as l5_reviewer
+from layers.layer4.review import output_review
 import layers.layer1.service as l1_service
 
-l5_reviewer.ask_llm = fake_ask_llm
+output_review.ask_llm = fake_ask_llm
 l1_service.generate_support = lambda **_kwargs: (
     "谢谢您愿意说明现在的危险感受。普通评估已暂停，请立即联系人工紧急帮助并让可信任的人陪伴您。",
     "controlled",
@@ -198,7 +198,7 @@ print("=" * 60)
 print("L5: ContextualSafetyContext 输入 → 文档输出格式（接口四）")
 print("=" * 60)
 
-from layers.layer5.reviewer import review_response
+from layers.layer4.review.output_review import review_response
 from shared.schemas.treatment_instructions import TreatmentInstructions, TurnInstruction
 
 audit_instructions = TreatmentInstructions.model_validate(parsed.instructions)
@@ -227,7 +227,7 @@ L5_KEYS = ["layer_id", "timestamp", "harm", "boundary", "quality",
            "flags", "instruction_to_next"]
 out = review_response(ctx)
 require_keys("L5 输出", out, L5_KEYS)
-check("L5 layer_id == L5", out["layer_id"] == "L5")
+check("回复审核 layer_id == L4", out["layer_id"] == "L4")
 check("L5 harm/boundary/quality 枚举", {out["harm"], out["boundary"], out["quality"]} <= {"pass", "fail"})
 check("L5 fail_reason/fix_instruction 为字符串",
       isinstance(out["fail_reason"], str) and isinstance(out["fix_instruction"], str))

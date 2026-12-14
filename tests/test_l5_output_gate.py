@@ -124,7 +124,7 @@ def test_exhausted_review_pauses_pipeline_and_keeps_l1_active(pipeline, monkeypa
     second = pipeline.handle_message("l5-test", "继续聊聊")
     assert second.route == "MANUAL_REVIEW"
     assert len(calls) == 3
-    assert len(pipeline.instruction_planner.model.calls) == 1
+    assert len(pipeline.l4.turn_planner.model.calls) == 1
     with pytest.raises(ValueError):
         pipeline.resume_session("l5-test")
 

@@ -52,6 +52,15 @@ class DeveloperProfileRenderer:
             key: icd10[key] for key in ("standard", "session_id", "catalog_id", "status", "candidates")
             if key in icd10
         } if icd10.get("standard") == "WHO ICD-10" else {}
+        memory = {
+            "patient_ref": session.patient_ref,
+            "cycle_index": session.cycle_index,
+            "episode_summary_id": session.episode_summary_id,
+            "memory_document_path": session.memory_document_path,
+            "prior_memory_prompt": (session.prior_memory or {}).get("prompt_block", ""),
+            "l4_turns": session.l4_turns,
+            "l5_reviews": session.l5_reviews,
+        }
 
         return f"""<!doctype html>
 <html lang="zh-CN">
@@ -83,6 +92,7 @@ details summary {{ cursor: pointer; font-weight: 700; }}
 {self._card("L2 患者画像", intake_data, wide=True)}
 {self._card("L3 ICD-10 候选与复核材料", review_material, wide=True) if review_material else ""}
 {self._card("L3 诊断与放行校验", report_data, wide=True)}
+{self._card("第五层汇总与 Memory", memory, wide=True)}
 </div>
 </main></body></html>"""
 

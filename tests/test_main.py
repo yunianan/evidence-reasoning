@@ -2,6 +2,7 @@
 
 import os
 from collections import deque
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,6 +104,8 @@ class FakePipeline:
         self.results = deque(results)
         self.messages = []
         self.resumes = []
+        self.ended = []
+        self.memory = SimpleNamespace(enabled=False, db_path="", document_root="")
 
     def create_session(self):
         return outcome()
@@ -115,8 +118,27 @@ class FakePipeline:
         self.resumes.append(sid)
         return outcome("AWAITING_PATIENT_CONFIRMATION")
 
+    def end_session(self, sid, *, reason="patient_exit", detail=""):
+        self.ended.append((sid, reason))
+        return outcome("ENDED", terminal=True)
+
     def get_developer_profile_path(self, sid):
         return entry.PROJECT_ROOT / "artifacts" / "developer_profiles" / f"{sid}.html"
+
+    def get_memory_document_path(self, sid):
+        return None
+
+    def get_episode_summary(self, sid):
+        return None
+
+    def get_patient_ref(self, sid):
+        return "terminal-test"
+
+    def get_session_snapshot(self, sid):
+        return SimpleNamespace(cycle_index=1, prior_memory=None)
+
+    def list_patient_episodes(self, patient_ref, limit=None):
+        return []
 
 
 def feed(monkeypatch, messages):
@@ -245,12 +267,12 @@ def test_unexpected_error_does_not_echo_request_or_credentials(monkeypatch, caps
 
 
 def test_default_factory_uses_real_adapters_and_absolute_profile_path(monkeypatch, tmp_path):
-    from layers.layer2.llm import APIL2Model
+    from layers.layer2.llm import ask_scan_model
     from layers.layer4.review.l5_adapter import L5Reviewer
     monkeypatch.setenv("L4_LLM_API_KEY", "fake-unused-key")
     monkeypatch.chdir(tmp_path.parent)
     pipeline = entry.create_pipeline()  # 只构造对象，不创建会话、不请求 API。
-    assert isinstance(pipeline.l2.model, APIL2Model)
+    assert pipeline.l2.scan_ask is ask_scan_model
     assert isinstance(pipeline.l4.reviewer, L5Reviewer)
     assert pipeline.l4.config.llm_provider == "openai_compat"
     assert pipeline.profile_renderer.output_dir == tmp_path / "artifacts" / "developer_profiles"

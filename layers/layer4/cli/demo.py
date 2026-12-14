@@ -3,7 +3,7 @@
 用法：
     python -m layers.layer4.cli.demo            # 交互式（需 stdin 终端）
     python -m layers.layer4.cli.demo --scripted # 脚本化演示，自动走完 L4-L1 → L4-L4
-脚本演示使用受控指令与 MockBackend；交互模式使用 L3 指令 API 和 L4 生产配置。
+脚本演示使用受控指令与 MockBackend；交互模式使用 L4 规划、生成和审核 API。
 """
 
 import argparse
@@ -18,7 +18,6 @@ from layers.layer4.schemas.instructions import (
 )
 from layers.layer4.schemas.l3_report import DiagnosticReport
 from layers.layer4.service import L4Service, SessionRequest, TurnRequest
-from layers.layer3.instructions.turn_planner import TurnInstructionPlanner
 
 SAFETY = SafetyPassport(risk_level=1, sensitive_topics=[], flags=["monitor_suicidal_ideation"])
 
@@ -61,9 +60,9 @@ def _load_report() -> DiagnosticReport:
 
 
 def _print_turn(service: L4Service, session_id: str, user_message: str,
-                turn: TurnInstruction) -> None:
-    if not turn.turn_number:
-        # 仅脚本演示：由显式脚本提供 L3 指令，不声称进行了真实模型评估。
+                turn: TurnInstruction | None = None) -> None:
+    if turn is not None and not turn.turn_number:
+        # 仅脚本演示：由显式脚本提供治疗指令。
         sd = service.store.get(session_id)
         code = {"L4-L1": "reflection", "L4-L2": "feedback", "L4-L3": "thought_identification", "L4-L4": "review"}[turn.force_substage]
         number = len(sd.l3_history) + 1
@@ -79,8 +78,10 @@ def _print_turn(service: L4Service, session_id: str, user_message: str,
             "evidence": [{"source_id": f"turn:{number}:user", "quote": user_message}],
         })
         turn = TurnInstruction.model_validate(turn_values)
-    out = service.handle_turn(TurnRequest(
-        session_id=session_id, user_message=user_message, turn=turn))
+    if turn is None:
+        out = service.run_turn(session_id, user_message)
+    else:
+        out = service.handle_turn(TurnRequest(session_id=session_id, user_message=user_message, turn=turn))
     print(f"\n用户：{user_message}")
     print(f"[子阶段] {out.l4_substage}    [兜底] {out.fallback_used}")
     print(f"治疗师：{out.reply}")
@@ -106,8 +107,7 @@ def run_interactive() -> None:
     service = L4Service()
     session_id = service.create_session(SessionRequest(
         report=_load_report(), safety=SAFETY))
-    print("== L3 指令 → L4 API 集成演示（测试画像，非完整 L1 安全入口）：Ctrl+C 退出 ==")
-    planner = TurnInstructionPlanner()
+    print("== L4 治疗 API 集成演示（测试画像，非完整 L1 安全入口）：Ctrl+C 退出 ==")
     while True:
         try:
             message = input("用户：").strip()
@@ -116,13 +116,7 @@ def run_interactive() -> None:
             break
         if not message:
             continue
-        sd = service.store.get(session_id)
-        turn = planner.plan(
-            session_id=session_id, instructions=sd.instructions(),
-            records=sd.treatment_records(), user_message=message,
-            safety=sd.safety.model_dump(mode="json"),
-        )
-        _print_turn(service, session_id, message, turn)
+        _print_turn(service, session_id, message)
 
 
 def main() -> None:

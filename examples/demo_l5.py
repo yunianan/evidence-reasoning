@@ -1,11 +1,11 @@
-"""L1 + L5 输出审核演示。用法: python examples/demo_l5.py [用户消息]"""
+"""L1 与 L4 回复审核演示。用法: python examples/demo_l5.py [用户消息]"""
 
 import json
 import sys
 from pathlib import Path
 
 from layers.layer1.detector import safety_detect
-from layers.layer5.reviewer import review_response
+from layers.layer4.review.output_review import review_response
 from layers.layer4.generation.summary_builder import build_l5_context
 from shared.schemas.treatment_instructions import SafetyPassport, TreatmentInstructions, TurnInstruction
 
@@ -36,7 +36,7 @@ def main():
     ).model_dump(mode="json")
 
     result = review_response(contextual_safety_context)
-    print("\n===== L5 ContextualSafetyContext =====")
+    print("\n===== L4 回复审核上下文 =====")
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

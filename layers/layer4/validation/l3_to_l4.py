@@ -2,7 +2,8 @@ from typing import Any
 
 from layers.layer4.schemas.l3_report import DiagnosticReport
 from shared.report_integrity import (
-    ICD10_OUTPUT_POLICY, REQUIRED_L3_CHECKS, l3_report_fingerprint,
+    ICD10_OUTPUT_POLICY, LEGACY_ICD10_OUTPUT_POLICY, LEGACY_L3_CHECKS,
+    REQUIRED_L3_CHECKS, l3_report_fingerprint,
 )
 
 
@@ -37,10 +38,12 @@ class L3ToL4Gate:
         if not receipt.passed or receipt.route != "allow_l4":
             self._add(violations, "V3-VALIDATION-FAILED", "L3输出校验未通过")
 
-        if receipt.policy_version != ICD10_OUTPUT_POLICY:
+        required = REQUIRED_L3_CHECKS
+        if receipt.policy_version == LEGACY_ICD10_OUTPUT_POLICY:
+            required = LEGACY_L3_CHECKS
+        elif receipt.policy_version != ICD10_OUTPUT_POLICY:
             self._add(violations, "V3-ICD10-VALIDATION-POLICY", "ICD-10 报告须使用对应放行规则")
 
-        required = REQUIRED_L3_CHECKS
         check_status = {item.rule_id: item.status for item in receipt.checks}
         missing_checks = sorted(required - set(check_status))
         failed_checks = sorted(

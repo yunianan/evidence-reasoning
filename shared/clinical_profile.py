@@ -5,10 +5,45 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from shared.clinical_contract import CONTRACT_VERSION, ClinicalFact, DurationEvidence, FollowUpTask
 
 
+class ScanProfileObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    evidence_id: str
+    state: Literal["present", "absent", "unknown"]
+    context: str | None = None
+    context_evidence_id: str | None = None
+
+
+class ScanProfileField(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: str
+    state: Literal["present", "absent", "unknown", "conflict"]
+    observations: list[ScanProfileObservation] = Field(default_factory=list)
+    missing_reason: Literal["not_asked", "unclear", "skipped", "scope_unclear", "conflict"] | None = None
+
+
+class ScanProfileDirection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    branch: Literal["gad", "panic", "social", "depression", "ocd", "ptsd"]
+    evidence: list[ScanProfileObservation] = Field(min_length=1)
+    fields: list[ScanProfileField] = Field(default_factory=list)
+
+
+class ScanProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    common_fields: list[ScanProfileField]
+    directions: list[ScanProfileDirection]
+
+    @property
+    def ready_branches(self) -> list[str]:
+        return [direction.branch for direction in self.directions
+                if any(item.state == "present" and item.context for item in direction.evidence)]
+
+
 class ClinicalProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     contract_version: Literal[CONTRACT_VERSION] = CONTRACT_VERSION
     interview_date: date | None = None
+    scan_profile: ScanProfile | None = None
     clinical_facts: list[ClinicalFact] = Field(default_factory=list)
     duration_evidence: list[DurationEvidence] = Field(default_factory=list)
     follow_up_tasks: list[FollowUpTask] = Field(default_factory=list)
@@ -69,3 +104,44 @@ class ClinicalProfile(BaseModel):
                                              for ref in fact.evidence_refs):
                 raise ValueError("共享事实必须绑定存在且包含原文片段的患者证据")
         return self
+
+
+L3_REJECTED_DIRECTION_PREFIX = "l3_rejected_direction:"
+
+
+def rejected_scan_directions(flags: list[str]) -> set[str]:
+    return {
+        flag.removeprefix(L3_REJECTED_DIRECTION_PREFIX)
+        for flag in flags if flag.startswith(L3_REJECTED_DIRECTION_PREFIX)
+    }
+
+
+def scan_anchored_directions(profile: ScanProfile, flags: list[str]) -> list[str]:
+    rejected = rejected_scan_directions(flags)
+    if "avoid_trauma_probing" in flags:
+        rejected.add("ptsd")
+    return [branch for branch in profile.ready_branches if branch not in rejected]
+
+
+def scan_profile_gaps(profile: ScanProfile, flags: list[str], branch: str) -> list[str]:
+    from shared.scan_profile_fields import SCAN_DEFERRED_FIELD_PREFIX, scan_intake_fields
+
+    fields = {field.field: field for field in profile.common_fields}
+    for direction in profile.directions:
+        if direction.branch == branch:
+            fields.update((field.field, field) for field in direction.fields)
+    reported = {key for key, field in fields.items() if field.state == "present"}
+    covered = {
+        key for key, field in fields.items()
+        if field.state in {"present", "absent"} or field.missing_reason == "skipped"
+        or f"{SCAN_DEFERRED_FIELD_PREFIX}{key}" in flags
+    }
+    return [
+        key for key in scan_intake_fields(branch, reported, avoid_trauma="avoid_trauma_probing" in flags)
+        if key not in covered
+    ]
+
+
+def scan_handoff_directions(profile: ScanProfile, flags: list[str]) -> list[str]:
+    return [branch for branch in scan_anchored_directions(profile, flags)
+            if not scan_profile_gaps(profile, flags, branch)]

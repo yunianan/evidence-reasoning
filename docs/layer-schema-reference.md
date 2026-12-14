@@ -14,8 +14,9 @@
 
 ```text
 患者文本 → L1 SafetyPassport → L2 ClinicalIntake → L3 DiagnosticReport
-→ TreatmentInstructions → L4 TurnOutcome/L5Context → L5 ReviewResult
-→ OrchestrationOutcome
+→ L4 治疗计划与逐轮指令 → L4 生成回复 → L4 ReviewResult → OrchestrationOutcome
+
+周期结束 → L5 EpisodeSummary → Memory（SQLite + 外部文档）→ 下一期 L2 只读 Prompt
 ```
 
 ## L1：安全入口
@@ -327,7 +328,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 
 ### `shared.clinical_profile`
 
-#### `ClinicalProfile` · 内部结构
+#### `ScanProfileObservation` · 内部结构
 
 源码：[`shared/clinical_profile.py:8`](../shared/clinical_profile.py#L8)
 
@@ -335,8 +336,58 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 
 | 字段 | 类型 | 必填 | 默认值 | 约束 |
 |---|---|:---:|---|---|
+| `evidence_id` | `str` | 是 | — | — |
+| `state` | `Literal['present', 'absent', 'unknown']` | 是 | — | 枚举='present', 'absent', 'unknown' |
+| `context` | `str | NoneType` | 否 | `None` | — |
+| `context_evidence_id` | `str | NoneType` | 否 | `None` | — |
+
+#### `ScanProfileField` · 内部结构
+
+源码：[`shared/clinical_profile.py:16`](../shared/clinical_profile.py#L16)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `field` | `str` | 是 | — | — |
+| `state` | `Literal['present', 'absent', 'unknown', 'conflict']` | 是 | — | 枚举='present', 'absent', 'unknown', 'conflict' |
+| `observations` | `list[ScanProfileObservation]` | 否 | 工厂生成 | — |
+| `missing_reason` | `Literal['not_asked', 'unclear', 'skipped', 'scope_unclear', 'conflict'] | NoneType` | 否 | `None` | — |
+
+#### `ScanProfileDirection` · 内部结构
+
+源码：[`shared/clinical_profile.py:24`](../shared/clinical_profile.py#L24)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `branch` | `Literal['gad', 'panic', 'social', 'depression', 'ocd', 'ptsd']` | 是 | — | 枚举='gad', 'panic', 'social', 'depression', 'ocd', 'ptsd' |
+| `evidence` | `list[ScanProfileObservation]` | 是 | — | 最少项=1 |
+| `fields` | `list[ScanProfileField]` | 否 | 工厂生成 | — |
+
+#### `ScanProfile` · 内部结构
+
+源码：[`shared/clinical_profile.py:31`](../shared/clinical_profile.py#L31)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `common_fields` | `list[ScanProfileField]` | 是 | — | — |
+| `directions` | `list[ScanProfileDirection]` | 是 | — | — |
+
+#### `ClinicalProfile` · 内部结构
+
+源码：[`shared/clinical_profile.py:42`](../shared/clinical_profile.py#L42)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
 | `contract_version` | `Literal['l2-l3-clinical-v2']` | 否 | `'l2-l3-clinical-v2'` | — |
 | `interview_date` | `date | NoneType` | 否 | `None` | — |
+| `scan_profile` | `ScanProfile | NoneType` | 否 | `None` | — |
 | `clinical_facts` | `list[ClinicalFact]` | 否 | 工厂生成 | — |
 | `duration_evidence` | `list[DurationEvidence]` | 否 | 工厂生成 | — |
 | `follow_up_tasks` | `list[FollowUpTask]` | 否 | 工厂生成 | — |
@@ -579,12 +630,14 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 | `session_id` | `str` | 是 | — | — |
 | `contract_version` | `str` | 否 | `'l2-l3-clinical-v2'` | — |
 | `interview_date` | `str | NoneType` | 否 | `None` | — |
+| `scan_profile` | `ScanProfile | NoneType` | 否 | `None` | — |
 | `clinical_facts` | `list[ClinicalFact]` | 否 | 工厂生成 | — |
 | `follow_up_tasks` | `list[FollowUpTask]` | 否 | 工厂生成 | — |
 | `current_stage` | `Literal['engaging', 'focusing', 'evoking', 'planning']` | 否 | `'engaging'` | 枚举='engaging', 'focusing', 'evoking', 'planning' |
 | `turn_index` | `int` | 否 | `0` | — |
 | `safety_passport` | `dict[str, Any]` | 是 | — | — |
 | `active_safety_controls` | `list[str]` | 否 | 工厂生成 | — |
+| `prior_memory` | `dict[str, Any] | NoneType` | 否 | `None` | — |
 | `messages` | `list[dict[str, str]]` | 否 | 工厂生成 | — |
 | `consumed_l1_message_ids` | `list[str]` | 否 | 工厂生成 | — |
 | `symptoms` | `dict[str, SymptomEvidence]` | 否 | 工厂生成 | — |
@@ -607,7 +660,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 
 #### `StageDecision` · 内部结构
 
-源码：[`layers/layer2/schemas/models.py:261`](../layers/layer2/schemas/models.py#L261)
+源码：[`layers/layer2/schemas/models.py:264`](../layers/layer2/schemas/models.py#L264)
 
 !!! abstract "Usage Documentation"
 
@@ -623,7 +676,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 
 #### `L2Turn` · 内部结构
 
-源码：[`layers/layer2/schemas/models.py:273`](../layers/layer2/schemas/models.py#L273)
+源码：[`layers/layer2/schemas/models.py:276`](../layers/layer2/schemas/models.py#L276)
 
 !!! abstract "Usage Documentation"
 
@@ -640,7 +693,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 
 #### `DialogueResult` · 层间接口
 
-源码：[`layers/layer2/schemas/models.py:286`](../layers/layer2/schemas/models.py#L286)
+源码：[`layers/layer2/schemas/models.py:289`](../layers/layer2/schemas/models.py#L289)
 
 !!! abstract "Usage Documentation"
 
@@ -655,7 +708,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 
 #### `ClinicalIntake` · 层间接口
 
-源码：[`layers/layer2/schemas/models.py:297`](../layers/layer2/schemas/models.py#L297)
+源码：[`layers/layer2/schemas/models.py:300`](../layers/layer2/schemas/models.py#L300)
 
 !!! abstract "Usage Documentation"
 
@@ -666,6 +719,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 | `session_id` | `str` | 是 | — | — |
 | `contract_version` | `str` | 否 | `'l2-l3-clinical-v2'` | — |
 | `interview_date` | `str | NoneType` | 否 | `None` | — |
+| `scan_profile` | `ScanProfile | NoneType` | 否 | `None` | — |
 | `clinical_facts` | `list[ClinicalFact]` | 否 | 工厂生成 | — |
 | `follow_up_tasks` | `list[FollowUpTask]` | 否 | 工厂生成 | — |
 | `current_stage` | `Literal['engaging', 'focusing', 'evoking', 'planning']` | 是 | — | 枚举='engaging', 'focusing', 'evoking', 'planning' |
@@ -691,183 +745,7 @@ L1 的 LLM 连续失败时返回的终止错误，不能传递给 L2。
 | `flags` | `list[str]` | 否 | 工厂生成 | — |
 | `l2_validation` | `dict[str, Any]` | 否 | 工厂生成 | — |
 
-## L3：诊断、疗法选择与治疗指令
-
-### `layers.layer3.instructions.turn_planner`
-
-#### `TurnProposal` · 内部结构
-
-源码：[`layers/layer3/instructions/turn_planner.py:53`](../layers/layer3/instructions/turn_planner.py#L53)
-
-!!! abstract "Usage Documentation"
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `goal` | `str` | 是 | — | 最短长度=1 |
-| `technique_code` | `str` | 是 | — | 最短长度=1 |
-| `stage` | `Literal['L4-L1', 'L4-L2', 'L4-L3', 'L4-L4']` | 是 | — | 枚举='L4-L1', 'L4-L2', 'L4-L3', 'L4-L4' |
-| `link_previous` | `str` | 否 | `''` | — |
-| `plugin_steps` | `dict[str, str]` | 否 | 工厂生成 | — |
-| `forbidden` | `list[str]` | 否 | 工厂生成 | — |
-| `rationale` | `str` | 是 | — | 最短长度=1 |
-| `evidence` | `list[SourceQuote]` | 是 | — | 最少项=1 |
-| `observations` | `list[ProgressObservation]` | 否 | 工厂生成 | — |
-| `previous_goal_met` | `bool` | 否 | `False` | — |
-| `patient_ready` | `bool` | 否 | `False` | — |
-
-### `shared.schemas.treatment_instructions`
-
-#### `InstructionModel` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:6`](../shared/schemas/treatment_instructions.py#L6)
-
-!!! abstract "Usage Documentation"
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-
-#### `RoleInstruction` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:12`](../shared/schemas/treatment_instructions.py#L12)
-
-L1 角色定义（全会话复用）。
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `identity` | `str` | 是 | — | — |
-| `style` | `str` | 是 | — | — |
-| `boundaries` | `list[str]` | 否 | 工厂生成 | — |
-
-#### `DiagnosticAnchor` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:20`](../shared/schemas/treatment_instructions.py#L20)
-
-L3 生成的会话级锚点；L4 只消费，不重新推导。
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `diagnostic_standard` | `Literal['WHO ICD-10']` | 否 | `'WHO ICD-10'` | — |
-| `primary` | `str` | 否 | `''` | — |
-| `primary_label` | `str` | 否 | `''` | — |
-| `comorbidities` | `list[str]` | 否 | 有默认值 | — |
-| `excluded` | `list[str]` | 否 | 有默认值 | — |
-| `core_beliefs` | `list[str]` | 否 | 有默认值 | — |
-| `plugins` | `list[str]` | 否 | 有默认值 | — |
-| `plugin_triggers` | `list[dict[str, Any]]` | 否 | 有默认值 | — |
-| `strategy_adjustments` | `dict[str, Any]` | 否 | 有默认值 | — |
-| `contraindications` | `list[str]` | 否 | 有默认值 | — |
-| `confidence` | `float | NoneType` | 否 | `None` | — |
-| `candidate_confidence` | `float | NoneType` | 否 | `0.0` | — |
-| `verifier_score` | `float | NoneType` | 否 | `None` | — |
-| `therapy_type` | `str` | 否 | `''` | — |
-| `verifier_decision` | `str` | 否 | `''` | — |
-| `diagnosis_details` | `dict[str, Any]` | 否 | 工厂生成 | — |
-| `scale_scores` | `dict[str, float]` | 否 | 工厂生成 | — |
-| `cognitive_patterns` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
-| `triggering_situations` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
-| `key_narratives` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
-| `patient_goals` | `list[str]` | 否 | 工厂生成 | — |
-| `allowed_techniques` | `dict[str, str]` | 否 | 工厂生成 | — |
-| `wording_constraint` | `str` | 否 | `'使用初步印象措辞，禁止确诊'` | — |
-
-#### `SourceQuote` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:48`](../shared/schemas/treatment_instructions.py#L48)
-
-!!! abstract "Usage Documentation"
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `source_id` | `str` | 是 | — | 最短长度=1 |
-| `quote` | `str` | 是 | — | 最短长度=1 |
-
-#### `ProgressObservation` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:53`](../shared/schemas/treatment_instructions.py#L53)
-
-!!! abstract "Usage Documentation"
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `kind` | `Literal['patient_response', 'homework', 'unresolved']` | 是 | — | 枚举='patient_response', 'homework', 'unresolved' |
-| `interpretation` | `str` | 是 | — | 最短长度=1 |
-| `evidence` | `SourceQuote` | 是 | — | — |
-
-#### `TurnInstruction` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:59`](../shared/schemas/treatment_instructions.py#L59)
-
-L3 本轮动态指令（每轮重新生成）。
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `goal` | `str` | 是 | — | — |
-| `technique` | `str` | 是 | — | — |
-| `forbidden` | `list[str]` | 否 | 有默认值 | — |
-| `link_previous` | `str` | 否 | `''` | — |
-| `plugin_guidance` | `str | NoneType` | 否 | `None` | — |
-| `force_substage` | `Literal['L4-L1', 'L4-L2', 'L4-L3', 'L4-L4'] | NoneType` | 否 | `None` | — |
-| `session_id` | `str` | 否 | `''` | — |
-| `turn_number` | `int` | 否 | `0` | 最小=0 |
-| `source_message` | `str` | 否 | `''` | — |
-| `technique_code` | `str` | 否 | `''` | — |
-| `plugin_steps` | `dict[str, str]` | 否 | 工厂生成 | — |
-| `evidence` | `list[SourceQuote]` | 否 | 工厂生成 | — |
-| `observations` | `list[ProgressObservation]` | 否 | 工厂生成 | — |
-| `previous_goal_met` | `bool` | 否 | `False` | — |
-| `patient_ready` | `bool` | 否 | `False` | — |
-| `rationale` | `str` | 否 | `''` | — |
-
-#### `BoundaryInstruction` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:80`](../shared/schemas/treatment_instructions.py#L80)
-
-L4 防越界指令（每轮复用）。
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `absolute_bans` | `list[str]` | 否 | 有默认值 | — |
-| `safety_trigger` | `str` | 否 | `''` | — |
-
-#### `TreatmentInstructions` · 层间接口
-
-源码：[`shared/schemas/treatment_instructions.py:87`](../shared/schemas/treatment_instructions.py#L87)
-
-会话建立时 L3 为空；每次生成回复前必须有绑定本轮的 L3。
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `L1` | `RoleInstruction` | 是 | — | — |
-| `L2` | `DiagnosticAnchor` | 是 | — | — |
-| `L3` | `TurnInstruction | NoneType` | 否 | `None` | — |
-| `L4` | `BoundaryInstruction` | 是 | — | — |
-
-#### `TreatmentTurnRecord` · 内部结构
-
-源码：[`shared/schemas/treatment_instructions.py:96`](../shared/schemas/treatment_instructions.py#L96)
-
-!!! abstract "Usage Documentation"
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `instruction` | `TurnInstruction` | 是 | — | — |
-| `user_message` | `str` | 是 | — | — |
-| `reply` | `str` | 是 | — | — |
-| `fallback_used` | `bool` | 否 | `False` | — |
-
-#### `SafetyPassport` · 层间接口
-
-源码：[`shared/schemas/treatment_instructions.py:103`](../shared/schemas/treatment_instructions.py#L103)
-
-L1 安全通行证中 L4 需要的部分（每轮复用）。
-
-| 字段 | 类型 | 必填 | 默认值 | 约束 |
-|---|---|:---:|---|---|
-| `risk_level` | `int` | 否 | `1` | — |
-| `sensitive_topics` | `list[str]` | 否 | 有默认值 | — |
-| `flags` | `list[str]` | 否 | 有默认值 | — |
-
-## L4：治疗对话
+## L3：诊断与证据交接
 
 ### `layers.layer4.schemas.l3_report`
 
@@ -1012,11 +890,11 @@ Input from the trusted clinical-review caller for one tree run.
 | `secondary_codes` | `list[str]` | 否 | 工厂生成 | — |
 | `rationale` | `str` | 是 | — | 最短长度=1 |
 | `severity_level` | `int` | 是 | — | 最小=1；最大=3 |
-| `therapy` | `RecommendedTherapy` | 是 | — | — |
+| `therapy` | `RecommendedTherapy | NoneType` | 否 | `None` | — |
 
 #### `L3ValidationCheck` · 内部结构
 
-源码：[`layers/layer4/schemas/l3_report.py:84`](../layers/layer4/schemas/l3_report.py#L84)
+源码：[`layers/layer4/schemas/l3_report.py:85`](../layers/layer4/schemas/l3_report.py#L85)
 
 !!! abstract "Usage Documentation"
 
@@ -1028,7 +906,7 @@ Input from the trusted clinical-review caller for one tree run.
 
 #### `L3ValidationReceipt` · 内部结构
 
-源码：[`layers/layer4/schemas/l3_report.py:90`](../layers/layer4/schemas/l3_report.py#L90)
+源码：[`layers/layer4/schemas/l3_report.py:91`](../layers/layer4/schemas/l3_report.py#L91)
 
 !!! abstract "Usage Documentation"
 
@@ -1042,9 +920,9 @@ Input from the trusted clinical-review caller for one tree run.
 
 #### `DiagnosticReport` · 层间接口
 
-源码：[`layers/layer4/schemas/l3_report.py:98`](../layers/layer4/schemas/l3_report.py#L98)
+源码：[`layers/layer4/schemas/l3_report.py:99`](../layers/layer4/schemas/l3_report.py#L99)
 
-接口三。将经复核的 WHO ICD-10 诊断与治疗指令交给 L4。
+接口三。将经复核的 WHO ICD-10 诊断及证据交给 L4。
 
 | 字段 | 类型 | 必填 | 默认值 | 约束 |
 |---|---|:---:|---|---|
@@ -1063,6 +941,182 @@ Input from the trusted clinical-review caller for one tree run.
 | `severity_level` | `int` | 否 | `1` | — |
 | `l3_validation` | `L3ValidationReceipt | NoneType` | 否 | `None` | — |
 | `instructions` | `dict[str, Any]` | 否 | 工厂生成 | — |
+
+## L4：治疗规划与对话
+
+### `layers.layer4.planning.turn_planner`
+
+#### `TurnProposal` · 内部结构
+
+源码：[`layers/layer4/planning/turn_planner.py:62`](../layers/layer4/planning/turn_planner.py#L62)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `goal` | `str` | 是 | — | 最短长度=1 |
+| `technique_code` | `str` | 是 | — | 最短长度=1 |
+| `stage` | `Literal['L4-L1', 'L4-L2', 'L4-L3', 'L4-L4']` | 是 | — | 枚举='L4-L1', 'L4-L2', 'L4-L3', 'L4-L4' |
+| `link_previous` | `str` | 否 | `''` | — |
+| `plugin_steps` | `dict[str, str]` | 否 | 工厂生成 | — |
+| `forbidden` | `list[str]` | 否 | 工厂生成 | — |
+| `rationale` | `str` | 是 | — | 最短长度=1 |
+| `evidence` | `list[SourceQuote]` | 是 | — | 最少项=1 |
+| `observations` | `list[ProgressObservation]` | 否 | 工厂生成 | — |
+| `previous_goal_met` | `bool` | 否 | `False` | — |
+| `patient_ready` | `bool` | 否 | `False` | — |
+
+### `shared.schemas.treatment_instructions`
+
+#### `InstructionModel` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:6`](../shared/schemas/treatment_instructions.py#L6)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+
+#### `RoleInstruction` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:12`](../shared/schemas/treatment_instructions.py#L12)
+
+L1 角色定义（全会话复用）。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `identity` | `str` | 是 | — | — |
+| `style` | `str` | 是 | — | — |
+| `boundaries` | `list[str]` | 否 | 工厂生成 | — |
+
+#### `DiagnosticAnchor` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:20`](../shared/schemas/treatment_instructions.py#L20)
+
+L4 以经复核的 L3 诊断和本会话治疗计划建立的锚点。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `diagnostic_standard` | `Literal['WHO ICD-10']` | 否 | `'WHO ICD-10'` | — |
+| `primary` | `str` | 否 | `''` | — |
+| `primary_label` | `str` | 否 | `''` | — |
+| `comorbidities` | `list[str]` | 否 | 有默认值 | — |
+| `excluded` | `list[str]` | 否 | 有默认值 | — |
+| `core_beliefs` | `list[str]` | 否 | 有默认值 | — |
+| `plugins` | `list[str]` | 否 | 有默认值 | — |
+| `plugin_triggers` | `list[dict[str, Any]]` | 否 | 有默认值 | — |
+| `strategy_adjustments` | `dict[str, Any]` | 否 | 有默认值 | — |
+| `contraindications` | `list[str]` | 否 | 有默认值 | — |
+| `confidence` | `float | NoneType` | 否 | `None` | — |
+| `candidate_confidence` | `float | NoneType` | 否 | `0.0` | — |
+| `verifier_score` | `float | NoneType` | 否 | `None` | — |
+| `therapy_type` | `str` | 否 | `''` | — |
+| `verifier_decision` | `str` | 否 | `''` | — |
+| `diagnosis_details` | `dict[str, Any]` | 否 | 工厂生成 | — |
+| `scale_scores` | `dict[str, float]` | 否 | 工厂生成 | — |
+| `cognitive_patterns` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
+| `triggering_situations` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
+| `key_narratives` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
+| `patient_goals` | `list[str]` | 否 | 工厂生成 | — |
+| `allowed_techniques` | `dict[str, str]` | 否 | 工厂生成 | — |
+| `wording_constraint` | `str` | 否 | `'使用初步印象措辞，禁止确诊'` | — |
+
+#### `SourceQuote` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:48`](../shared/schemas/treatment_instructions.py#L48)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `source_id` | `str` | 是 | — | 最短长度=1 |
+| `quote` | `str` | 是 | — | 最短长度=1 |
+
+#### `ProgressObservation` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:53`](../shared/schemas/treatment_instructions.py#L53)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `kind` | `Literal['patient_response', 'homework', 'unresolved']` | 是 | — | 枚举='patient_response', 'homework', 'unresolved' |
+| `interpretation` | `str` | 是 | — | 最短长度=1 |
+| `evidence` | `SourceQuote` | 是 | — | — |
+
+#### `TurnInstruction` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:59`](../shared/schemas/treatment_instructions.py#L59)
+
+L4 本轮治疗指令；沿用指令包中的 L3 段字段名。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `goal` | `str` | 是 | — | — |
+| `technique` | `str` | 是 | — | — |
+| `forbidden` | `list[str]` | 否 | 有默认值 | — |
+| `link_previous` | `str` | 否 | `''` | — |
+| `plugin_guidance` | `str | NoneType` | 否 | `None` | — |
+| `force_substage` | `Literal['L4-L1', 'L4-L2', 'L4-L3', 'L4-L4'] | NoneType` | 否 | `None` | — |
+| `session_id` | `str` | 否 | `''` | — |
+| `turn_number` | `int` | 否 | `0` | 最小=0 |
+| `source_message` | `str` | 否 | `''` | — |
+| `technique_code` | `str` | 否 | `''` | — |
+| `plugin_steps` | `dict[str, str]` | 否 | 工厂生成 | — |
+| `evidence` | `list[SourceQuote]` | 否 | 工厂生成 | — |
+| `observations` | `list[ProgressObservation]` | 否 | 工厂生成 | — |
+| `previous_goal_met` | `bool` | 否 | `False` | — |
+| `patient_ready` | `bool` | 否 | `False` | — |
+| `rationale` | `str` | 否 | `''` | — |
+
+#### `BoundaryInstruction` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:80`](../shared/schemas/treatment_instructions.py#L80)
+
+L4 防越界指令（每轮复用）。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `absolute_bans` | `list[str]` | 否 | 有默认值 | — |
+| `safety_trigger` | `str` | 否 | `''` | — |
+
+#### `TreatmentInstructions` · 层间接口
+
+源码：[`shared/schemas/treatment_instructions.py:87`](../shared/schemas/treatment_instructions.py#L87)
+
+会话建立时 L3 为空；每次生成回复前必须有绑定本轮的 L3。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `L1` | `RoleInstruction` | 是 | — | — |
+| `L2` | `DiagnosticAnchor` | 是 | — | — |
+| `L3` | `TurnInstruction | NoneType` | 否 | `None` | — |
+| `L4` | `BoundaryInstruction` | 是 | — | — |
+
+#### `TreatmentTurnRecord` · 内部结构
+
+源码：[`shared/schemas/treatment_instructions.py:96`](../shared/schemas/treatment_instructions.py#L96)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `instruction` | `TurnInstruction` | 是 | — | — |
+| `user_message` | `str` | 是 | — | — |
+| `reply` | `str` | 是 | — | — |
+| `fallback_used` | `bool` | 否 | `False` | — |
+
+#### `SafetyPassport` · 层间接口
+
+源码：[`shared/schemas/treatment_instructions.py:103`](../shared/schemas/treatment_instructions.py#L103)
+
+L1 安全通行证中 L4 需要的部分（每轮复用）。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `risk_level` | `int` | 否 | `1` | — |
+| `sensitive_topics` | `list[str]` | 否 | 有默认值 | — |
+| `flags` | `list[str]` | 否 | 有默认值 | — |
 
 ### `layers.layer4.schemas.summary`
 
@@ -1098,7 +1152,7 @@ Input from the trusted clinical-review caller for one tree run.
 
 #### `SessionRequest` · 层间接口
 
-源码：[`layers/layer4/service.py:40`](../layers/layer4/service.py#L40)
+源码：[`layers/layer4/service.py:45`](../layers/layer4/service.py#L45)
 
 !!! abstract "Usage Documentation"
 
@@ -1107,10 +1161,12 @@ Input from the trusted clinical-review caller for one tree run.
 | `session_id` | `str | NoneType` | 否 | `None` | — |
 | `report` | `DiagnosticReport` | 是 | — | — |
 | `safety` | `SafetyPassport` | 否 | 有默认值 | — |
+| `profile` | `dict` | 否 | 有默认值 | — |
+| `treatment_plan` | `RecommendedTherapy | NoneType` | 否 | `None` | — |
 
 #### `TurnRequest` · 层间接口
 
-源码：[`layers/layer4/service.py:47`](../layers/layer4/service.py#L47)
+源码：[`layers/layer4/service.py:54`](../layers/layer4/service.py#L54)
 
 !!! abstract "Usage Documentation"
 
@@ -1122,7 +1178,7 @@ Input from the trusted clinical-review caller for one tree run.
 
 #### `TurnOutcome` · 层间接口
 
-源码：[`layers/layer4/service.py:53`](../layers/layer4/service.py#L53)
+源码：[`layers/layer4/service.py:60`](../layers/layer4/service.py#L60)
 
 !!! abstract "Usage Documentation"
 
@@ -1140,7 +1196,7 @@ Input from the trusted clinical-review caller for one tree run.
 
 #### `SessionCreated` · 层间接口
 
-源码：[`layers/layer4/api/server.py:9`](../layers/layer4/api/server.py#L9)
+源码：[`layers/layer4/api/server.py:10`](../layers/layer4/api/server.py#L10)
 
 !!! abstract "Usage Documentation"
 
@@ -1148,9 +1204,20 @@ Input from the trusted clinical-review caller for one tree run.
 |---|---|:---:|---|---|
 | `session_id` | `str` | 是 | — | — |
 
+#### `PatientTurnRequest` · 层间接口
+
+源码：[`layers/layer4/api/server.py:14`](../layers/layer4/api/server.py#L14)
+
+!!! abstract "Usage Documentation"
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `session_id` | `str` | 是 | — | — |
+| `user_message` | `str` | 是 | — | — |
+
 #### `RewriteRequest` · 层间接口
 
-源码：[`layers/layer4/api/server.py:13`](../layers/layer4/api/server.py#L13)
+源码：[`layers/layer4/api/server.py:20`](../layers/layer4/api/server.py#L20)
 
 !!! abstract "Usage Documentation"
 
@@ -1252,7 +1319,7 @@ L4 子层状态机：L4-L1 共情 → L4-L2 结果反馈 → L4-L3 技术执行 
 | `current` | `Literal['L4-L1', 'L4-L2', 'L4-L3', 'L4-L4']` | 否 | `'L4-L1'` | 枚举='L4-L1', 'L4-L2', 'L4-L3', 'L4-L4' |
 | `flags` | `list[str]` | 否 | 有默认值 | — |
 
-## L5：独立输出审核
+## L4：回复放行审核
 
 ### `layers.layer4.schemas.l5_context`
 
@@ -1313,13 +1380,184 @@ L5 审核结果（Mock 审核器与真实 L5 共用）。
 | `fail_reason` | `str` | 否 | `''` | — |
 | `fix_instruction` | `str` | 否 | `''` | — |
 
+## L5：疗程汇总与 Memory（EpisodeMemory）
+
+### `memory.schemas`
+
+#### `EpisodeSafety` · 内部结构
+
+源码：[`memory/schemas.py:34`](../memory/schemas.py#L34)
+
+一个周期内 L1 的安全轨迹摘要。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `max_risk_level` | `int` | 否 | `1` | 最小=0；最大=3 |
+| `crisis_seen` | `bool` | 否 | `False` | — |
+| `safety_flags` | `list[str]` | 否 | 工厂生成 | — |
+| `sensitive_topics` | `list[str]` | 否 | 工厂生成 | — |
+| `decision_paths` | `list[str]` | 否 | 工厂生成 | — |
+| `message_ids` | `list[str]` | 否 | 工厂生成 | — |
+
+#### `EpisodeScale` · 内部结构
+
+源码：[`memory/schemas.py:47`](../memory/schemas.py#L47)
+
+已完成量表的结构化结果；只保留分数和分级，不重复逐题答案。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `scale_name` | `str` | 是 | — | — |
+| `status` | `str` | 否 | `'completed'` | — |
+| `score` | `int | NoneType` | 否 | `None` | — |
+| `threshold` | `str | NoneType` | 否 | `None` | — |
+
+#### `EpisodeIntake` · 内部结构
+
+源码：[`memory/schemas.py:58`](../memory/schemas.py#L58)
+
+L2 患者画像的浓缩版本，保留足以续接访谈的字段。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `chief_complaints` | `list[str]` | 否 | 工厂生成 | — |
+| `emotions` | `list[str]` | 否 | 工厂生成 | — |
+| `duration_days` | `int | NoneType` | 否 | `None` | — |
+| `functional_impairment` | `bool | NoneType` | 否 | `None` | — |
+| `patient_goals` | `list[str]` | 否 | 工厂生成 | — |
+| `motivation` | `dict[str, Any]` | 否 | 工厂生成 | — |
+| `scales` | `list[EpisodeScale]` | 否 | 工厂生成 | — |
+| `information_sufficiency` | `str` | 否 | `''` | — |
+| `confirmation` | `str` | 否 | `''` | — |
+| `missing_dimensions` | `list[str]` | 否 | 工厂生成 | — |
+| `evidence_count` | `int` | 否 | `0` | — |
+
+#### `EpisodeDiagnosis` · 内部结构
+
+源码：[`memory/schemas.py:76`](../memory/schemas.py#L76)
+
+L3 已复核诊断与疗法选择的浓缩版本。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `primary_code` | `str` | 否 | `''` | — |
+| `primary_label` | `str` | 否 | `''` | — |
+| `comorbidities` | `list[str]` | 否 | 工厂生成 | — |
+| `therapy_type` | `str` | 否 | `''` | — |
+| `plugins` | `list[str]` | 否 | 工厂生成 | — |
+| `severity_level` | `int | NoneType` | 否 | `None` | — |
+| `verifier_routing` | `str` | 否 | `''` | — |
+| `candidate_confidence` | `float | NoneType` | 否 | `None` | — |
+
+#### `EpisodeTreatment` · 内部结构
+
+源码：[`memory/schemas.py:91`](../memory/schemas.py#L91)
+
+L4 实际执行的治疗轮次摘要。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `started` | `bool` | 否 | `False` | — |
+| `turns` | `int` | 否 | `0` | — |
+| `techniques` | `list[str]` | 否 | 工厂生成 | — |
+| `goals` | `list[str]` | 否 | 工厂生成 | — |
+| `fallback_turns` | `int` | 否 | `0` | — |
+| `manual_review_turns` | `int` | 否 | `0` | — |
+
+#### `EpisodeReview` · 内部结构
+
+源码：[`memory/schemas.py:104`](../memory/schemas.py#L104)
+
+L4 回复审核在本疗程内的统计。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `reviewed_turns` | `int` | 否 | `0` | — |
+| `passed_turns` | `int` | 否 | `0` | — |
+| `fallback_used` | `bool` | 否 | `False` | — |
+| `last_fail_reasons` | `list[str]` | 否 | 工厂生成 | — |
+
+#### `EpisodeTrace` · 内部结构
+
+源码：[`memory/schemas.py:115`](../memory/schemas.py#L115)
+
+可追溯性引用：把汇总指回原始会话、消息、证据和报告哈希。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `l2_session_id` | `str | NoneType` | 否 | `None` | — |
+| `l4_session_id` | `str | NoneType` | 否 | `None` | — |
+| `evidence_ids` | `list[str]` | 否 | 工厂生成 | — |
+| `report_hash` | `str` | 否 | `''` | — |
+| `internal_flags` | `list[str]` | 否 | 工厂生成 | — |
+
+#### `EpisodeSummary` · 层间接口
+
+源码：[`memory/schemas.py:127`](../memory/schemas.py#L127)
+
+一个完整诊疗周期的第五层汇总，也是下一期的 Memory 输入。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `schema_version` | `Literal['1.0']` | 否 | `'1.0'` | — |
+| `episode_id` | `str` | 是 | — | 最短长度=1 |
+| `patient_ref` | `str` | 是 | — | 最短长度=1 |
+| `cycle_index` | `int` | 是 | — | 最小=1 |
+| `session_id` | `str` | 是 | — | 最短长度=1 |
+| `started_at` | `str` | 是 | — | — |
+| `ended_at` | `str` | 是 | — | — |
+| `termination` | `Literal['completed', 'patient_exit', 'manual_review', 'safety_stop', 'model_error', 'aborted', 'unknown']` | 否 | `'unknown'` | 枚举='completed', 'patient_exit', 'manual_review', 'safety_stop', 'model_error', 'aborted', 'unknown' |
+| `termination_detail` | `str` | 否 | `''` | — |
+| `final_route` | `str` | 否 | `''` | — |
+| `safety` | `EpisodeSafety` | 否 | 工厂生成 | — |
+| `intake` | `EpisodeIntake` | 否 | 工厂生成 | — |
+| `diagnosis` | `EpisodeDiagnosis | NoneType` | 否 | `None` | — |
+| `treatment` | `EpisodeTreatment` | 否 | 工厂生成 | — |
+| `review` | `EpisodeReview` | 否 | 工厂生成 | — |
+| `narrative` | `str` | 否 | `''` | — |
+| `key_facts` | `list[str]` | 否 | 工厂生成 | — |
+| `open_issues` | `list[str]` | 否 | 工厂生成 | — |
+| `next_session_prompt` | `str` | 否 | `''` | — |
+| `trace` | `EpisodeTrace` | 否 | 工厂生成 | — |
+| `created_at` | `str` | 否 | 工厂生成 | — |
+| `checksum` | `str` | 否 | `''` | — |
+
+#### `MemoryRecall` · 层间接口
+
+源码：[`memory/schemas.py:188`](../memory/schemas.py#L188)
+
+一次记忆召回结果：结构化记录 + 可直接嵌入下期 Prompt 的文本块。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `patient_ref` | `str` | 是 | — | — |
+| `episodes` | `list[EpisodeSummary]` | 否 | 工厂生成 | — |
+| `prompt` | `str` | 否 | `''` | — |
+| `source` | `Literal['database', 'documents', 'mixed', 'none']` | 否 | `'none'` | 枚举='database', 'documents', 'mixed', 'none' |
+| `total_cycles` | `int` | 否 | `0` | — |
+| `degraded_reason` | `str` | 否 | `''` | — |
+
+#### `EpisodeMemoryRecord` · 内部结构
+
+源码：[`memory/schemas.py:241`](../memory/schemas.py#L241)
+
+一次写入的结果回执：数据库记录 + 外部文档路径。
+
+| 字段 | 类型 | 必填 | 默认值 | 约束 |
+|---|---|:---:|---|---|
+| `summary` | `EpisodeSummary` | 是 | — | — |
+| `stored_in_database` | `bool` | 否 | `False` | — |
+| `document_paths` | `list[str]` | 否 | 工厂生成 | — |
+| `index_path` | `str` | 否 | `''` | — |
+| `duplicate` | `bool` | 否 | `False` | — |
+
 ## 顶层编排器
 
 ### `orchestration.schemas`
 
 #### `PatientConfirmation` · 层间接口
 
-源码：[`orchestration/schemas.py:32`](../orchestration/schemas.py#L32)
+源码：[`orchestration/schemas.py:33`](../orchestration/schemas.py#L33)
 
 患者可见的脱敏确认卡，不包含内部评分、规则或证据编号。
 
@@ -1335,14 +1573,14 @@ L5 审核结果（Mock 审核器与真实 L5 共用）。
 
 #### `OrchestrationOutcome` · 层间接口
 
-源码：[`orchestration/schemas.py:48`](../orchestration/schemas.py#L48)
+源码：[`orchestration/schemas.py:49`](../orchestration/schemas.py#L49)
 
 患者/API 可见的统一输出；刻意排除开发者画像和内部临床对象。
 
 | 字段 | 类型 | 必填 | 默认值 | 约束 |
 |---|---|:---:|---|---|
 | `session_id` | `str` | 是 | — | — |
-| `route` | `Literal['L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED']` | 是 | — | 枚举='L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED' |
+| `route` | `Literal['L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED', 'ENDED']` | 是 | — | 枚举='L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED', 'ENDED' |
 | `reply` | `str` | 是 | — | — |
 | `waiting_for` | `str | NoneType` | 否 | `None` | — |
 | `terminal` | `bool` | 否 | `False` | — |
@@ -1350,16 +1588,18 @@ L5 审核结果（Mock 审核器与真实 L5 共用）。
 
 #### `PipelineSession` · 内部结构
 
-源码：[`orchestration/schemas.py:61`](../orchestration/schemas.py#L61)
+源码：[`orchestration/schemas.py:62`](../orchestration/schemas.py#L62)
 
 只保存在编排层的全局状态。
 
 | 字段 | 类型 | 必填 | 默认值 | 约束 |
 |---|---|:---:|---|---|
 | `session_id` | `str` | 是 | — | — |
-| `route` | `Literal['L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED']` | 否 | `'L2_INTERVIEW'` | 枚举='L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED' |
+| `route` | `Literal['L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED', 'ENDED']` | 否 | `'L2_INTERVIEW'` | 枚举='L1_SAFETY_ASSESSMENT', 'L1_SAFETY_HOLD', 'L2_INTERVIEW', 'L2_SCALE', 'L2_DIAGNOSTIC_CONTEXT', 'L3_PROCESSING', 'RETURN_TO_L2', 'MANUAL_REVIEW', 'AWAITING_PATIENT_CONFIRMATION', 'L4', 'PAUSED_BY_PATIENT', 'STOPPED', 'ENDED' |
 | `created_at` | `str` | 否 | 工厂生成 | — |
 | `updated_at` | `str` | 否 | 工厂生成 | — |
+| `patient_ref` | `str | NoneType` | 否 | `None` | — |
+| `cycle_index` | `int` | 否 | `1` | — |
 | `l2_session_id` | `str | NoneType` | 否 | `None` | — |
 | `l4_session_id` | `str | NoneType` | 否 | `None` | — |
 | `expected_input` | `Literal['auto', 'free_text', 'focus_selection', 'scale_consent', 'scale_answer', 'patient_goals', 'motivation', 'profile_confirmation', 'symptom_duration_days', 'functional_impairment', 'mania_or_hypomania_history', 'substance_or_medical_cause', 'psychotic_symptoms', 'differential_diagnoses_assessed', 'evidence_conflicts']` | 否 | `'auto'` | 枚举='auto', 'free_text', 'focus_selection', 'scale_consent', 'scale_answer', 'patient_goals', 'motivation', 'profile_confirmation', 'symptom_duration_days', 'functional_impairment', 'mania_or_hypomania_history', 'substance_or_medical_cause', 'psychotic_symptoms', 'differential_diagnoses_assessed', 'evidence_conflicts' |
@@ -1368,9 +1608,17 @@ L5 审核结果（Mock 审核器与真实 L5 共用）。
 | `l1_passport` | `dict[str, Any] | NoneType` | 否 | `None` | — |
 | `clinical_intake` | `ClinicalIntake | NoneType` | 否 | `None` | — |
 | `diagnostic_report` | `DiagnosticReport | NoneType` | 否 | `None` | — |
+| `l4_treatment_plan` | `RecommendedTherapy | NoneType` | 否 | `None` | — |
 | `l3_raw` | `dict[str, Any] | NoneType` | 否 | `None` | — |
 | `pending_l5_review` | `dict[str, Any] | NoneType` | 否 | `None` | — |
 | `patient_confirmation` | `PatientConfirmation | NoneType` | 否 | `None` | — |
 | `stopped_reason` | `str` | 否 | `''` | — |
 | `internal_flags` | `list[str]` | 否 | 工厂生成 | — |
 | `latest_developer_profile_path` | `str | NoneType` | 否 | `None` | — |
+| `prior_memory` | `dict[str, Any] | NoneType` | 否 | `None` | — |
+| `safety_events` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
+| `l4_turns` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
+| `l5_reviews` | `list[dict[str, Any]]` | 否 | 工厂生成 | — |
+| `episode_recorded` | `bool` | 否 | `False` | — |
+| `episode_summary_id` | `str | NoneType` | 否 | `None` | — |
+| `memory_document_path` | `str | NoneType` | 否 | `None` | — |

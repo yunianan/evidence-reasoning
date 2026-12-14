@@ -125,13 +125,13 @@ def test_build_evidence_refs_non_empty():
     refs = build_evidence_refs(_turn(), history,
                                SafetyPassport(flags=["monitor_suicidal_ideation"]))
     sources = {r.source for r in refs}
-    assert "L3_turn_instruction" in sources
+    assert "L4_turn_instruction" in sources
     assert "conversation_history" in sources
     assert "L1_safety_passport" in sources
 
 
 def test_build_summary_fields():
-    refs = [{"source": "L3_turn_instruction", "finding": "technique=苏格拉底式提问", "basis": "目标"}]
+    refs = [{"source": "L4_turn_instruction", "finding": "technique=苏格拉底式提问", "basis": "目标"}]
     s = build_summary(_turn(), "L4-L3", "测试回复", refs, confidence=0.85,
                       flags=["stage_regression_override"])
     assert s.layer_id == "L4"

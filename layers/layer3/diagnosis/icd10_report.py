@@ -1,8 +1,7 @@
-"""Turn a trusted ICD-10 tree result and a clinical review into an L4 report."""
+"""Build L3's diagnosis and evidence handoff from a reviewed ICD-10 result."""
 
 from datetime import datetime, timezone
 
-from layers.layer3.instructions.instruction_generator import InstructionGenerator
 from layers.layer4.schemas.l3_report import (
     Diagnosis, DiagnosticReport, ICD10ClinicalReview, ICD10CriterionEvidence,
     PrimaryDiagnosis, SecondaryDiagnosis,
@@ -55,20 +54,18 @@ def reviewed_diagnosis(result: dict, review: ICD10ClinicalReview) -> Diagnosis:
                      secondary=[SecondaryDiagnosis(**row) for row in diagnoses[1:]])
 
 
-def build_icd10_report(result: dict, review: ICD10ClinicalReview, profile: dict) -> dict:
+def build_icd10_report(result: dict, review: ICD10ClinicalReview) -> dict:
     diagnosis = reviewed_diagnosis(result, review)
     report = DiagnosticReport(
         diagnostic_standard=ICD10_STANDARD,
         icd10_catalog_id=result["catalog_id"],
-        icd10_review=review,
+        icd10_review=review.model_copy(update={"therapy": None}),
         timestamp=datetime.now(timezone.utc).isoformat(),
         candidate_generation_method="icd10_tree",
         diagnosis=diagnosis,
         candidate_confidence=diagnosis.primary.confidence,
         verifier_decision="clinician_confirmed",
         verifier_routing="pass",
-        recommended_therapy=review.therapy,
         severity_level=review.severity_level,
-    ).model_dump(mode="json")
-    report["instructions"] = InstructionGenerator().generate(report, profile).model_dump(mode="json")
+    ).model_dump(mode="json", exclude={"recommended_therapy": True, "instructions": True, "icd10_review": {"therapy"}})
     return report

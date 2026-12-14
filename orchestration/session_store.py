@@ -4,7 +4,7 @@ from orchestration.schemas import PipelineSession
 
 
 class PipelineSessionStore:
-    """顶层编排器的内存会话存储；后续可替换为 Redis/数据库实现。"""
+    """编排器处理当前请求时使用的会话对象。"""
 
     def __init__(self) -> None:
         self._sessions: dict[str, PipelineSession] = {}
@@ -22,3 +22,6 @@ class PipelineSessionStore:
 
     def snapshot(self, session_id: str) -> PipelineSession:
         return deepcopy(self.get(session_id))
+
+    def discard(self, session_id: str) -> None:
+        self._sessions.pop(session_id, None)

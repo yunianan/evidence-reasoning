@@ -1,13 +1,20 @@
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from layers.layer4.config import Settings
+from layers.layer4.planning.turn_planner import TreatmentPlanningUnavailable
 from layers.layer4.schemas.instructions import TurnInstruction
 from layers.layer4.service import L4Service, SessionRequest, TurnOutcome, TurnRequest
 
 
 class SessionCreated(BaseModel):
     session_id: str
+
+
+class PatientTurnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str
+    user_message: str
 
 
 class RewriteRequest(BaseModel):
@@ -30,13 +37,17 @@ def create_app(settings: Settings | None = None,
     def create_session(req: SessionRequest) -> SessionCreated:
         try:
             return SessionCreated(session_id=service.create_session(req))
+        except TreatmentPlanningUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/v1/l4/turn", response_model=TurnOutcome)
-    def handle_turn(req: TurnRequest) -> TurnOutcome:
+    def handle_turn(req: PatientTurnRequest) -> TurnOutcome:
         try:
-            return service.handle_turn(req)
+            return service.run_turn(req.session_id, req.user_message)
+        except TreatmentPlanningUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except KeyError:
             raise HTTPException(status_code=404, detail=f"会话不存在: {req.session_id}")
         except ValueError as exc:
@@ -51,8 +62,7 @@ def create_app(settings: Settings | None = None,
             turn=req.turn,
         )
         try:
-            return service.handle_turn(turn_req, initial_fix=req.fix_instruction,
-                                       persist=False)
+            return service.rewrite_turn(turn_req, req.fix_instruction)
         except KeyError:
             raise HTTPException(status_code=404, detail=f"会话不存在: {req.session_id}")
         except ValueError as exc:

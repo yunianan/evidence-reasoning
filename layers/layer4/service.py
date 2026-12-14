@@ -11,8 +11,12 @@ from layers.layer4.generation.summary_builder import (
 )
 from layers.layer4.llm.base import LLMBackend
 from layers.layer4.llm import get_backend
+from layers.layer4.planning.instruction_generator import InstructionGenerator, validate_treatment_plan
+from layers.layer4.planning.turn_planner import (
+    APITreatmentPlanner, TreatmentPlanningOutputInvalid, TurnInstructionPlanner,
+)
 from layers.layer4.review.mock_reviewer import MockReviewer
-from layers.layer4.review.l5_adapter import L5Reviewer
+from layers.layer4.review.l5_adapter import TreatmentReplyReviewer
 from layers.layer4.review.orchestrator import ReviewOrchestrator
 from layers.layer4.review.reviewer import Reviewer
 from layers.layer4.schemas.instructions import (
@@ -21,12 +25,13 @@ from layers.layer4.schemas.instructions import (
     Substage,
     TurnInstruction,
 )
-from layers.layer4.schemas.l3_report import DiagnosticReport
+from layers.layer4.schemas.l3_report import DiagnosticReport, RecommendedTherapy
 from layers.layer4.schemas.l5_context import L5Context
 from layers.layer4.schemas.review import ReviewResult
 from layers.layer4.schemas.summary import StructuredSummary
 from layers.layer4.session.history import ConversationTurn, SessionData, SessionStore
 from layers.layer4.validation import L3ToL4Gate
+from shared.report_integrity import LEGACY_ICD10_OUTPUT_POLICY
 from shared.schemas.treatment_instructions import TreatmentInstructions
 from shared.treatment_instruction_guard import validate_turn_instructions
 
@@ -42,6 +47,8 @@ class SessionRequest(BaseModel):
     session_id: str | None = None
     report: DiagnosticReport
     safety: SafetyPassport = SafetyPassport()
+    profile: dict = {}
+    treatment_plan: RecommendedTherapy | None = None
 
 
 class TurnRequest(BaseModel):
@@ -61,22 +68,25 @@ class TurnOutcome(BaseModel):
 
 
 class L4Service:
-    """L4 治疗对话层门面：一轮完整处理（输入指令 → 回复 + L5Context + 摘要）。"""
+    """接收诊断，负责会话计划、逐轮治疗决策、回复生成与审核。"""
 
     def __init__(
         self,
         config: Settings | None = None,
         backend: LLMBackend | None = None,
         reviewer: Reviewer | None = None,
+        turn_planner: TurnInstructionPlanner | None = None,
     ) -> None:
         self.config = config or Settings()
         self.backend = backend or get_backend(self.config)
+        self.session_planner = APITreatmentPlanner()
+        self.turn_planner = turn_planner or TurnInstructionPlanner(self.session_planner)
         if reviewer is not None:
             self.reviewer = reviewer
         elif self.config.review_mode == "l5_local":
-            from layers.layer5.reviewer import review_response
+            from layers.layer4.review.output_review import review_response
 
-            self.reviewer = L5Reviewer(review_response)
+            self.reviewer = TreatmentReplyReviewer(review_response)
         elif self.config.review_mode == "mock":
             self.reviewer = MockReviewer()
         else:
@@ -87,8 +97,19 @@ class L4Service:
 
     def create_session(self, req: SessionRequest) -> str:
         L3ToL4Gate().assert_valid(req.report)
+        receipt = req.report.l3_validation
         session_id = req.session_id or uuid.uuid4().hex
-        bundle = TreatmentInstructions.model_validate(req.report.instructions)
+        if req.safety.risk_level >= 3:
+            raise ValueError("L1 安全控制不允许建立普通治疗会话")
+        plan = req.treatment_plan
+        if plan is None and receipt and receipt.policy_version == LEGACY_ICD10_OUTPUT_POLICY:
+            bundle = TreatmentInstructions.model_validate(req.report.instructions)
+        else:
+            if plan is None:
+                plan = self.session_planner.plan_session(req.report, req.profile, req.safety.model_dump(mode="json"))
+            plan_data = plan.model_dump(mode="json")
+            validate_treatment_plan(plan_data)
+            bundle = InstructionGenerator().generate(req.report.model_dump(mode="json"), req.profile, plan_data)
         anchor = bundle.L2
         therapy_options = [t for t in [anchor.therapy_type] + list(anchor.plugins) if t]
         data = SessionData(
@@ -102,8 +123,32 @@ class L4Service:
         self.store.create(data)
         return session_id
 
+    def run_turn(self, session_id: str, user_message: str, *, safety: dict | None = None) -> TurnOutcome:
+        """普通治疗入口，由 L4 规划本轮并执行。"""
+        sd = self.store.get(session_id)
+        if sd.manual_review_required:
+            raise ValueError("当前会话需要人工复核，自动生成和重写已暂停")
+        passport = sd.safety.model_dump(mode="json") if safety is None else safety
+        try:
+            turn = self.turn_planner.plan(
+                session_id=session_id, instructions=sd.instructions(), records=sd.treatment_records(),
+                user_message=user_message, safety=passport,
+            )
+        except ValueError as exc:
+            raise TreatmentPlanningOutputInvalid(str(exc)) from exc
+        sd.safety = SafetyPassport.model_validate(passport)
+        return self.handle_turn(TurnRequest(session_id=session_id, user_message=user_message, turn=turn))
+
+    def rewrite_turn(self, req: TurnRequest, fix_instruction: str) -> TurnOutcome:
+        """对最近已保存的治疗轮次应用审核反馈。"""
+        records = self.store.get(req.session_id).treatment_records()
+        if not records or req.turn.turn_number != len(records):
+            raise ValueError("重写必须对应最近已保存的治疗轮次")
+        return self.handle_turn(req, initial_fix=fix_instruction, persist=False)
+
     def handle_turn(self, req: TurnRequest, initial_fix: str | None = None,
                     persist: bool = True) -> TurnOutcome:
+        """执行已校验并绑定到本轮的治疗决策，供正常治疗、演示和重写复用。"""
         sd = self.store.get(req.session_id)
         if sd.manual_review_required:
             raise ValueError("当前会话需要人工复核，自动生成和重写已暂停")
@@ -111,7 +156,7 @@ class L4Service:
         # 外部回环 A 重写同一轮，不允许借重写替换已经批准的治疗决策。
         if not persist and records and req.turn.turn_number == len(records):
             if req.turn != records[-1].instruction or req.user_message != records[-1].user_message:
-                raise ValueError("重写必须沿用原轮次的患者消息和 L3 指令")
+                raise ValueError("重写必须沿用原轮次的患者消息和 L4 治疗指令")
             records = records[:-1]
         instructions = sd.instructions().model_copy(update={"L3": req.turn}, deep=True)
         # 使用进入本轮前的快照；同轮外部重写需排除本轮已存的消息对。

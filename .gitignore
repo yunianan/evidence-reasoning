@@ -238,4 +238,16 @@ diagnosis_output.json
 
 # Local generated developer pages; retain files on disk, never version patient views.
 /artifacts/developer_profiles/
+/artifacts/访谈记录/
 
+# 第五层周期汇总与 Memory 的本地数据库和外部文档（含患者信息）
+/artifacts/memory/
+
+
+# Local datasets, runtime output, frontend dependencies and build metadata
+**/node_modules/
+*.tsbuildinfo
+/tmp/
+/output/
+/layers/layer4/planning/few_shot_dialogues.json
+!/前端/src/lib/

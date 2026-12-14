@@ -48,7 +48,7 @@ def build_evidence_refs(
 ) -> list[EvidenceRef]:
     refs = [
         EvidenceRef(
-            source="L3_turn_instruction",
+            source="L4_turn_instruction",
             finding=f"technique={turn.technique}",
             basis=f"本轮目标：{turn.goal}",
         )

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from shared import llm_client
-from layers.layer3.instructions.turn_planner import APITreatmentPlanner
+from layers.layer4.planning.turn_planner import APITreatmentPlanner
 from layers.layer4.config import Settings
 
 
@@ -15,7 +15,7 @@ def clean_environment(monkeypatch):
         "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL",
         "L3_REASONER_MODEL", "L3_VERIFIER_MODEL", "L3_INSTRUCTION_MODEL",
         "L3_REASONING_EFFORT", "L3_STEP2_MAX_WORKERS",
-        "L4_LLM_BASE_URL", "L4_LLM_MODEL",
+        "L4_LLM_BASE_URL", "L4_LLM_MODEL", "L4_PLANNING_MODEL",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -62,6 +62,8 @@ def test_all_default_models_follow_shared_model_and_preserve_overrides(monkeypat
     monkeypatch.setenv("L4_LLM_MODEL", "generator")
     monkeypatch.setenv("L4_LLM_BASE_URL", "https://separate.example/v1")
     assert APITreatmentPlanner().model == "planner"
+    monkeypatch.setenv("L4_PLANNING_MODEL", "l4-planner")
+    assert APITreatmentPlanner().model == "l4-planner"
     assert Settings().llm_model == "generator"
     assert Settings().llm_base_url == "https://separate.example/v1"
 

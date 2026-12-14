@@ -70,6 +70,8 @@ class L2ToL3Adapter:
                 node.model_dump(mode="json") for node in intake.evidence_nodes
             ],
         }
+        if intake.scan_profile is not None:
+            profile["scan_profile"] = intake.scan_profile.model_dump(mode="json")
         for field in (
             "relapse_count",
             "rhythm_disturbance",

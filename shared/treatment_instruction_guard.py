@@ -1,4 +1,4 @@
-"""指令执行守卫：核验上游授权、轮次和证据，不进行临床推理。"""
+"""核验 L4 治疗计划内的技术授权、轮次和对话证据。"""
 
 import re
 
@@ -28,7 +28,7 @@ def validate_turn_instructions(
         raise ValueError("L1 安全控制不允许普通治疗")
     turn = bundle.L3
     if turn is None:
-        raise ValueError("缺少本轮 L3 动态指令")
+        raise ValueError("缺少本轮动态治疗指令")
     if (turn.session_id != session_id or turn.turn_number != len(records) + 1
             or turn.source_message != user_message):
         raise ValueError("动态指令与当前会话、轮次或患者消息不匹配")
@@ -37,7 +37,7 @@ def validate_turn_instructions(
     anchor = bundle.L2
     if (turn.technique_code not in anchor.allowed_techniques
             or turn.technique != anchor.allowed_techniques[turn.technique_code]):
-        raise ValueError("本轮技术不在 L3 授权白名单内")
+        raise ValueError("本轮技术不在治疗计划授权白名单内")
     if not set(bundle.L4.absolute_bans) <= set(turn.forbidden):
         raise ValueError("本轮指令削弱了防越界要求")
     if not set(turn.plugin_steps) <= set(anchor.plugins):
@@ -90,7 +90,7 @@ def validate_turn_instructions(
         raise ValueError("多轮指令缺少上下文衔接")
     previous = next((record.instruction.force_substage for record in reversed(records) if not record.fallback_used), "L4-L1")
     if turn.force_substage not in STAGES:
-        raise ValueError("缺少 L3 指定的执行阶段")
+        raise ValueError("缺少本轮治疗执行阶段")
     before, after = STAGES.index(previous), STAGES.index(turn.force_substage)
     if not records and after != 0:
         raise ValueError("首轮必须从建立治疗联盟开始")

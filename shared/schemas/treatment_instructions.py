@@ -18,7 +18,7 @@ class RoleInstruction(InstructionModel):
 
 
 class DiagnosticAnchor(InstructionModel):
-    """L3 生成的会话级锚点；L4 只消费，不重新推导。"""
+    """L4 以经复核的 L3 诊断和本会话治疗计划建立的锚点。"""
 
     diagnostic_standard: Literal["WHO ICD-10"] = "WHO ICD-10"
     primary: str = ""
@@ -57,7 +57,7 @@ class ProgressObservation(InstructionModel):
 
 
 class TurnInstruction(InstructionModel):
-    """L3 本轮动态指令（每轮重新生成）。"""
+    """L4 本轮治疗指令；沿用指令包中的 L3 段字段名。"""
 
     goal: str
     technique: str

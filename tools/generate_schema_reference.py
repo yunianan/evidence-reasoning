@@ -27,12 +27,12 @@ SECTIONS = {
         "shared.schemas.safety_schema",
     ],
     "L2：评估、量表与患者画像": ["shared.clinical_contract", "shared.clinical_profile", "layers.layer2.schemas.models"],
-    "L3：诊断、疗法选择与治疗指令": [
-        "layers.layer3.instructions.turn_planner",
-        "shared.schemas.treatment_instructions",
-    ],
-    "L4：治疗对话": [
+    "L3：诊断与证据交接": [
         "layers.layer4.schemas.l3_report",
+    ],
+    "L4：治疗规划与对话": [
+        "layers.layer4.planning.turn_planner",
+        "shared.schemas.treatment_instructions",
         "layers.layer4.schemas.summary",
         "layers.layer4.service",
         "layers.layer4.api.server",
@@ -42,18 +42,20 @@ SECTIONS = {
         "layers.layer4.session.history",
         "layers.layer4.session.state_machine",
     ],
-    "L5：独立输出审核": [
+    "L4：回复放行审核": [
         "layers.layer4.schemas.l5_context",
         "layers.layer4.schemas.review",
     ],
+    "L5：疗程汇总与 Memory（EpisodeMemory）": ["memory.schemas"],
     "顶层编排器": ["orchestration.schemas"],
 }
 
 INTERFACE_MODELS = {
     "SafetyPassport", "SafetyModelUnavailable", "DialogueResult", "ClinicalIntake",
     "TreatmentInstructions", "DiagnosticReport",
-    "SessionRequest", "TurnRequest", "TurnOutcome", "L5Context", "ReviewResult",
+    "SessionRequest", "PatientTurnRequest", "TurnRequest", "TurnOutcome", "L5Context", "ReviewResult",
     "SessionCreated", "RewriteRequest", "OrchestrationOutcome", "PatientConfirmation",
+    "EpisodeSummary", "MemoryRecall",
 }
 
 
@@ -172,8 +174,9 @@ def render() -> str:
         "",
         "```text",
         "患者文本 → L1 SafetyPassport → L2 ClinicalIntake → L3 DiagnosticReport",
-        "→ TreatmentInstructions → L4 TurnOutcome/L5Context → L5 ReviewResult",
-        "→ OrchestrationOutcome",
+        "→ L4 治疗计划与逐轮指令 → L4 生成回复 → L4 ReviewResult → OrchestrationOutcome",
+        "",
+        "周期结束 → L5 EpisodeSummary → Memory（SQLite + 外部文档）→ 下一期 L2 只读 Prompt",
         "```",
         "",
     ]

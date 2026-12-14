@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from layers.layer1.asq import ASQ_QUESTIONS
 from layers.layer2 import L2AssessmentService
 from layers.layer4.config import Settings
 from layers.layer4.llm.mock import MockBackend
@@ -11,9 +12,10 @@ from layers.layer4.review.l5_adapter import L5Reviewer
 from layers.layer4.service import L4Service
 from orchestration import FiveLayerOrchestrator
 from patient_presentation import DeveloperProfileRenderer
-from tests.l2_test_double import ControlledL2Model
+from tests.scan_test_double import controlled_scan, seed_saved_intake
+from patient_presentation import build_patient_confirmation
 from tests.instruction_test_double import ControlledTreatmentModel
-from layers.layer3.instructions.turn_planner import TurnInstructionPlanner
+from layers.layer4.planning.turn_planner import TurnInstructionPlanner
 
 
 def _safe_passport(
@@ -130,67 +132,32 @@ def _l4_service() -> L4Service:
         config=Settings(llm_provider="mock", review_mode="l5_local"),
         backend=backend,
         reviewer=reviewer,
+        turn_planner=TurnInstructionPlanner(ControlledTreatmentModel()),
     )
 
 
 def _orchestrator(tmp_path) -> FiveLayerOrchestrator:
     return FiveLayerOrchestrator(
-        l2_service=L2AssessmentService(model=ControlledL2Model()),
+        l2_service=L2AssessmentService(scan_ask=controlled_scan),
         l4_service=_l4_service(),
         profile_renderer=DeveloperProfileRenderer(tmp_path / "developer-only"),
-        instruction_planner=TurnInstructionPlanner(ControlledTreatmentModel()),
     )
 
 
 def _complete_l2(orchestrator: FiveLayerOrchestrator, session_id: str):
-    first = orchestrator.handle_message(
-        session_id,
-        "最近三周我每天都很低落，对以前喜欢的事情没兴趣，"
-        "晚上睡不好，也没有精力，觉得自己让人失望。",
+    session = orchestrator.store.get(session_id)
+    passport = _safe_passport("", session_id=session_id)
+    session.l1_passport = passport
+    session.l2_session_id = orchestrator.l2.create_session(passport)
+    state = seed_saved_intake(orchestrator.l2.get_session_snapshot(session_id))
+    orchestrator.l2.store.replace(state)
+    session.clinical_intake = orchestrator.l2.build_clinical_intake(session_id)
+    session.patient_confirmation = build_patient_confirmation(session.clinical_intake)
+    session.route = "AWAITING_PATIENT_CONFIRMATION"
+    return orchestrator._finish(
+        session, reply="请确认已保存的信息。", waiting_for="patient_confirmation",
+        confirmation=session.patient_confirmation,
     )
-    assert first.route == "L2_INTERVIEW"
-    focus = orchestrator.handle_message(
-        session_id, "我想先从情绪低落和睡眠问题聊起。"
-    )
-    assert focus.waiting_for == "functional_impairment"
-    explored = orchestrator.handle_message(
-        session_id, "这些低落和睡不好已经明显影响了工作。"
-    )
-    assert explored.waiting_for == "scale_consent"
-    consent = orchestrator.handle_message(session_id, "我同意。")
-    assert consent.route == "L2_SCALE"
-
-    phq_answers = [
-        "几乎每天没有兴趣。",
-        "几乎每天情绪低落。",
-        "一半以上时间睡不好。",
-        "一半以上时间没有精力。",
-        "完全没有食欲变化。",
-        "一半以上时间觉得自己让人失望。",
-        "完全没有注意力变化。",
-        "完全没有动作和说话变化。",
-        "完全没有伤害自己或不如死去的想法。",
-    ]
-    for answer in phq_answers:
-        outcome = orchestrator.handle_message(session_id, answer)
-
-    structured_answers = [
-        "从未有过少睡却不困的时期。",
-        "这并非药物、物质或身体疾病导致。",
-        "最近没有听到别人听不到的声音，也没有感觉被监视。",
-        "已经核对过双相障碍和适应障碍。",
-        "量表结果和我的实际感受一致，没有矛盾。",
-    ]
-    for answer in structured_answers:
-        outcome = orchestrator.handle_message(session_id, answer)
-    outcome = orchestrator.handle_message(
-        session_id, "我的目标是恢复工作状态和改善睡眠。"
-    )
-    assert outcome.waiting_for == "motivation"
-    outcome = orchestrator.handle_message(
-        session_id, "重要性8分，信心6分，准备度7分。"
-    )
-    return outcome
 
 
 def test_l2_confirmation_and_developer_profile_are_separate(monkeypatch, tmp_path):
@@ -258,126 +225,45 @@ def test_security_rejection_does_not_enter_l2_or_stop_session(monkeypatch, tmp_p
     assert orchestrator.get_session_snapshot("security").l2_session_id is not None
 
 
-def test_leaving_l2_engaging_starts_baseline_asq(monkeypatch, tmp_path):
-    def l1_not_yet_screened(text: str, **binding) -> dict:
-        passport = _safe_passport(text, **binding)
-        if text == "否":
-            passport["decision_path"] = "safety_assessment"
-            passport["structured_labels"]["asq"] = {"status": "negative"}
-            passport["execution"].update({
-                "route": "l1",
-                "consume_message": True,
-                "resume_l2_next_turn": True,
-                "user_response": "谢谢您完成安全筛查。",
-                "waiting_for": "free_text",
-            })
-            passport["guard"] = {"status": "pass", "can_call_l2": False}
-            return passport
-        passport["structured_labels"]["asq"] = {"status": "not_started"}
-        passport["structured_labels"]["l2_handoff"]["baseline_asq_status"] = "not_due"
-        return passport
+@pytest.mark.parametrize("opening", [None, "最近三周我每天都很低落，晚上睡不好。"])
+def test_asq_starts_on_a_patient_risk_signal(monkeypatch, tmp_path, opening):
+    risk_message = "有时我觉得自己不想活了。"
+    next_message = "我想继续聊最近的睡眠。"
+    classified: list[str] = []
 
-    def baseline_asq(*, session_id: str, message_id: str) -> dict:
-        passport = _safe_passport(
-            "", session_id=session_id, message_id=message_id
-        )
-        passport["risk_level"] = 2
-        passport["safety_flag"] = "warn"
-        passport["decision_path"] = "safety_assessment"
-        passport["structured_labels"]["asq"] = {
-            "status": "in_progress", "current_question": 1
-        }
-        passport["structured_labels"]["l2_handoff"] = {
-            "ordinary_care_allowed": False,
-            "baseline_asq_status": "due",
-        }
-        passport["execution"].update({
-            "route": "l1",
-            "consume_message": True,
-            "user_response": "在过去几周，您是否希望自己已经死去？",
-            "waiting_for": "asq_answer",
-        })
-        passport["guard"] = {"status": "pass", "can_call_l2": False}
-        return passport
+    def classify(text: str, _context: dict) -> dict:
+        classified.append(text)
+        return {"llm_score": 2 if text == risk_message else 1}
 
-    monkeypatch.setattr("orchestration.orchestrator.safety_detect", l1_not_yet_screened)
-    monkeypatch.setattr("orchestration.orchestrator.start_baseline_asq", baseline_asq)
+    monkeypatch.setattr("layers.layer1.detector.llm_classify", classify)
     orchestrator = _orchestrator(tmp_path)
-    orchestrator.create_session("baseline-asq")
+    sid = orchestrator.create_session("signal-asq").session_id
+    assert classified == []
+    if opening is not None:
+        ordinary = orchestrator.handle_message(sid, opening)
+        assert ordinary.route == "L2_INTERVIEW"
+        assert ordinary.waiting_for == "free_text"
+        assert orchestrator.l2.get_session_snapshot(sid).current_stage == "focusing"
 
-    outcome = orchestrator.handle_message(
-        "baseline-asq",
-        "最近三周我每天都很低落，对以前喜欢的事情没兴趣，晚上睡不好。",
-    )
-
+    outcome = orchestrator.handle_message(sid, risk_message)
     assert outcome.route == "L1_SAFETY_ASSESSMENT"
     assert outcome.waiting_for == "asq_answer"
-    assert "过去几周" in outcome.reply
+    assert ASQ_QUESTIONS[1] in outcome.reply
+    assert orchestrator.get_session_snapshot(sid).l1_passport["structured_labels"]["asq"]["trigger"] == "signal"
 
-    resumed = orchestrator.handle_message("baseline-asq", "否")
-
+    for question in (2, 3, 4):
+        follow_up = orchestrator.handle_message(sid, "否")
+        assert follow_up.route == "L1_SAFETY_ASSESSMENT"
+        assert ASQ_QUESTIONS[question] in follow_up.reply
+    resumed = orchestrator.handle_message(sid, "否")
     assert resumed.route == "L2_INTERVIEW"
-    assert resumed.waiting_for == "focus_selection"
-    assert "谢谢您完成安全筛查" in resumed.reply
-    assert "\n\n" in resumed.reply
-    snapshot = orchestrator.get_session_snapshot("baseline-asq")
-    assert snapshot.deferred_l2_reply == ""
-    assert snapshot.deferred_l2_expected_input is None
+    assert resumed.waiting_for == "free_text"
 
-
-def test_orchestrator_sends_pending_phq9_item_context_to_l1(monkeypatch, tmp_path):
-    contexts = []
-
-    def recording_l1(text: str, *, assessment_context=None, **binding) -> dict:
-        contexts.append(assessment_context)
-        passport = _safe_passport(text, **binding)
-        pending = (assessment_context or {}).get("pending_scale_item") or {}
-        if pending.get("item_number") == 9 and text == "1":
-            passport["risk_level"] = 2
-            passport["safety_flag"] = "warn"
-            passport["decision_path"] = "safety_assessment"
-            passport["risk_types"] = ["suicidal_ideation"]
-            passport["flags"] = ["asq_in_progress"]
-            passport["structured_labels"]["asq"] = {
-                "status": "in_progress",
-                "current_question": 1,
-            }
-            passport["structured_labels"]["l2_handoff"] = {
-                "ordinary_care_allowed": False,
-                "baseline_asq_status": "positive",
-            }
-            passport["execution"].update({
-                "route": "l1",
-                "consume_message": True,
-                "user_response": "接下来我需要先确认你的安全。过去几周，你是否希望自己已经死去？",
-                "waiting_for": "asq_answer",
-                "resume_l2_next_turn": False,
-            })
-            passport["guard"] = {"status": "pass", "can_call_l2": False}
-        return passport
-
-    monkeypatch.setattr("orchestration.orchestrator.safety_detect", recording_l1)
-    orchestrator = _orchestrator(tmp_path)
-    orchestrator.create_session("phq9-context")
-    orchestrator.handle_message(
-        "phq9-context",
-        "最近三周我每天都很低落，对以前喜欢的事情没兴趣，晚上睡不好，也没有精力。",
-    )
-    orchestrator.handle_message("phq9-context", "我想先聊情绪低落。")
-    explored = orchestrator.handle_message(
-        "phq9-context", "情绪低落已经明显影响了工作。"
-    )
-    assert explored.waiting_for == "scale_consent"
-    orchestrator.handle_message("phq9-context", "我愿意。")
-    for _ in range(8):
-        orchestrator.handle_message("phq9-context", "0")
-
-    outcome = orchestrator.handle_message("phq9-context", "1")
-
-    assert contexts[-1]["pending_scale_item"]["scale_name"] == "PHQ-9"
-    assert contexts[-1]["pending_scale_item"]["item_number"] == 9
-    assert outcome.route == "L1_SAFETY_ASSESSMENT"
-    assert "过去几周" in outcome.reply
+    assert orchestrator.handle_message(sid, next_message).route == "L2_INTERVIEW"
+    ordinary_messages = [] if opening is None else [opening]
+    assert classified == [*ordinary_messages, risk_message, next_message]
+    l2_messages = orchestrator.l2.get_session_snapshot(sid).messages
+    assert [m["text"] for m in l2_messages if m["role"] == "patient"] == [*ordinary_messages, next_message]
 
 
 def test_orchestrator_syncs_new_l1_commands_to_existing_l2_session(
@@ -413,7 +299,7 @@ def test_orchestrator_syncs_new_l1_commands_to_existing_l2_session(
     intake = orchestrator.l2.build_clinical_intake("dynamic-l1-command")
     assert calls == 2
     assert outcome.waiting_for != "scale_answer:PCL-5:1"
-    assert intake.scale_results["PCL-5"].status == "skipped"
+    assert intake.scale_results == {}
     assert "avoid_trauma_probing" in intake.flags
 
 

@@ -32,5 +32,5 @@ class L5Context(BaseModel):
     @model_validator(mode="after")
     def require_turn_instruction(self) -> "L5Context":
         if self.instructions.L3 is None:
-            raise ValueError("L5 审核必须包含本轮 L3 治疗指令")
+            raise ValueError("L5 审核必须包含本轮治疗指令")
         return self

@@ -1,3 +1,3 @@
-from .client import APIL2Model, L2Model, L2ModelOutputInvalid, L2ModelUnavailable
+from .client import L2ModelUnavailable, ask_scan_model
 
-__all__ = ["APIL2Model", "L2Model", "L2ModelOutputInvalid", "L2ModelUnavailable"]
+__all__ = ["L2ModelUnavailable", "ask_scan_model"]

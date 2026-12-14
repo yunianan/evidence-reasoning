@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from layers.layer3.diagnosis.icd10_report import build_icd10_report
 from layers.layer3.output_validator import L3OutputValidator
 from layers.layer4.config import Settings
 from layers.layer4.llm.mock import MockBackend
@@ -13,7 +14,7 @@ from layers.layer4.validation import L3ToL4Gate, L3ToL4ValidationError
 
 
 from orchestration.icd10_followup import Session, build_catalog
-from tests.test_icd10_orchestrator import PENDING, ScriptedJudge
+from tests.test_icd10_orchestrator import PENDING, ScriptedJudge, review_for
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -29,14 +30,17 @@ def _report() -> DiagnosticReport:
 
 @pytest.fixture
 def tree_result():
-    raw = _raw_report()
     tree = Session(build_catalog())
-    tree.state["id"] = raw["icd10_review"]["tree_session_id"]
-    tree.add_message("我怕蜘蛛，近几个月也经常睡不好。", message_id="m1")
+    tree.add_message("我每次在会上发言都会怕别人看出我紧张。", message_id="m1")
     for index, (_, reply) in enumerate(PENDING.values(), start=2):
         tree.add_message(reply, message_id=f"m{index}")
     judge = ScriptedJudge()
     return tree.advance(lambda node, messages: judge(node, messages, clinical_profile={}))
+
+
+@pytest.fixture
+def reviewed_report(tree_result):
+    return build_icd10_report(tree_result, review_for(tree_result["session_id"]))
 
 
 def _failed_l3_rules(raw: dict, tree_result: dict) -> set[str]:
@@ -46,15 +50,15 @@ def _failed_l3_rules(raw: dict, tree_result: dict) -> set[str]:
     }
 
 
-def test_l3_output_validator_accepts_valid_report(tree_result):
-    receipt = L3OutputValidator().validate(_raw_report(), icd10_result=tree_result)
+def test_l3_output_validator_accepts_valid_report(tree_result, reviewed_report):
+    receipt = L3OutputValidator().validate(reviewed_report, icd10_result=tree_result)
 
     assert receipt["passed"] is True
     assert receipt["route"] == "allow_l4"
 
 
-def test_l3_rejects_low_candidate_confidence_after_review(tree_result):
-    raw = _raw_report()
+def test_l3_rejects_low_candidate_confidence_after_review(tree_result, reviewed_report):
+    raw = reviewed_report
     raw["candidate_confidence"] = 0.49
     raw["verifier_routing"] = "pass"
 
@@ -64,8 +68,8 @@ def test_l3_rejects_low_candidate_confidence_after_review(tree_result):
     assert "V3-CANDIDATE-CONFIDENCE" in _failed_l3_rules(raw, tree_result)
 
 
-def test_l3_rejects_primary_diagnosis_that_is_also_ruled_out(tree_result):
-    raw = _raw_report()
+def test_l3_rejects_primary_diagnosis_that_is_also_ruled_out(tree_result, reviewed_report):
+    raw = reviewed_report
     raw["diagnosis"]["ruled_out"].append({
         "disorder": raw["diagnosis"]["primary"]["disorder"],
         "reason": "冲突测试",
@@ -75,15 +79,15 @@ def test_l3_rejects_primary_diagnosis_that_is_also_ruled_out(tree_result):
     assert "V3-PRIMARY-NOT-RULED-OUT" in _failed_l3_rules(raw, tree_result)
 
 
-def test_l3_rejects_therapy_that_does_not_match_review(tree_result):
-    raw = _raw_report()
-    raw["recommended_therapy"]["primary"] = "EMDR"
+def test_l3_rejects_treatment_content_in_diagnostic_handoff(tree_result, reviewed_report):
+    raw = reviewed_report
+    raw["recommended_therapy"] = {"primary": "CBT"}
 
-    assert "V3-THERAPY-MATCH" in _failed_l3_rules(raw, tree_result)
+    assert "V3-DIAGNOSIS-HANDOFF" in _failed_l3_rules(raw, tree_result)
 
 
-def test_l3_rejects_met_criterion_without_evidence(tree_result):
-    raw = _raw_report()
+def test_l3_rejects_met_criterion_without_evidence(tree_result, reviewed_report):
+    raw = reviewed_report
     raw["diagnosis"]["primary"]["criteria_evidence"][0]["evidence"] = []
 
     assert "V3-CRITERIA-EVIDENCE" in _failed_l3_rules(raw, tree_result)

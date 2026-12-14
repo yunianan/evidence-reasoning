@@ -62,3 +62,6 @@ class SessionStore:
 
     def exists(self, session_id: str) -> bool:
         return session_id in self._data
+
+    def discard(self, session_id: str) -> None:
+        self._data.pop(session_id, None)

@@ -47,6 +47,7 @@ def ask_llm(
     timeout=10.0,
     extra_body: dict | None = None,
     response_metadata: dict | None = None,
+    response_format: dict | None = None,
 ):
     """非流式 LLM 调用；默认 10 秒超时，最多进行 1 次 SDK 重试。"""
     request = dict(
@@ -56,6 +57,8 @@ def ask_llm(
     )
     if extra_body:
         request["extra_body"] = extra_body
+    if response_format is not None:
+        request["response_format"] = response_format
     response = _bounded_client(timeout=timeout).chat.completions.create(**request)
     choice = response.choices[0]
     if response_metadata is not None:

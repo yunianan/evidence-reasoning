@@ -1,8 +1,13 @@
 """Optional OpenAI-compatible adapter; only ICD10_* configuration is used."""
 import json
 import os
+from http.client import HTTPException
 from urllib.request import Request, urlopen
 from .engine import question_prompt
+
+
+class ICD10ModelUnavailable(RuntimeError):
+    """The criterion request could not reach the model or receive a complete response."""
 
 
 class APIJudge:
@@ -19,8 +24,8 @@ class APIJudge:
                         headers={'Authorization':'Bearer '+self.key,'Content-Type':'application/json'})
         try:
             with urlopen(request,timeout=60) as response:raw=json.load(response)
-        except Exception as exc:
-            raise RuntimeError('ICD10 model request failed: '+type(exc).__name__) from None
+        except (OSError, HTTPException) as exc:
+            raise ICD10ModelUnavailable('ICD10 model request failed: '+type(exc).__name__) from None
         self.usage.append({'node_id':node['id'],'model':raw.get('model'),'usage':raw.get('usage'),
                            'request_id':raw.get('id'),'reference_cost':None,'actual_bill':None})
         choice=raw['choices'][0]
@@ -32,6 +37,11 @@ class APIJudge:
             judgment.get('answer') in {'yes','no'} and judgment['confidence'] is None
         ):
             raise ValueError('ICD10 model response requires criterion evidence support')
+        # Some providers serialize an explicitly empty follow-up as null or [].
+        # Resolved criteria still pass the engine's evidence and confidence checks.
+        if (judgment.get('answer') in {'yes', 'no'} and 'follow_up' in judgment
+                and judgment['follow_up'] in (None, [])):
+            judgment['follow_up'] = ''
         return judgment
 
 

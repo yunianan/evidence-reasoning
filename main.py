@@ -11,7 +11,9 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parent
 HELP = (
     "直接输入自然语言开始对话。\n"
-    "/exit 退出；/resume 恢复患者主动暂停；/profile 查看开发者画像路径；/help 帮助。"
+    "/exit 退出并保存本期总结；/end 结束本期诊疗并生成总结；"
+    "/summary 查看本期总结；/memory 查看记忆库状态；"
+    "/resume 恢复患者主动暂停；/profile 查看开发者画像路径；/help 帮助。"
 )
 
 
@@ -19,7 +21,7 @@ class StartupError(ValueError):
     """可以直接展示、不会包含密钥的配置错误。"""
 
 
-def configure_api() -> None:
+def configure_api(*, interactive: bool = True) -> None:
     """环境变量优先于 .env；终端明文输入的密钥仅存入当前进程。"""
     from dotenv import load_dotenv
     from shared.llm_client import get_api_key, get_base_url
@@ -28,16 +30,16 @@ def configure_api() -> None:
     if os.environ.get("L4_LLM_PROVIDER", "openai_compat") != "openai_compat":
         raise StartupError("本入口使用真实 API，请将 L4_LLM_PROVIDER 设置为 openai_compat。")
     if os.environ.get("L4_REVIEW_MODE", "l5_local") != "l5_local":
-        raise StartupError("本入口必须接入真实 L5，请将 L4_REVIEW_MODE 设置为 l5_local。")
-    from layers.layer3.instructions.turn_planner import _instruction_timeout_seconds
-    from layers.layer5.reviewer import _l5_timeout_seconds
+        raise StartupError("本入口需要启用真实回复审核，请将 L4_REVIEW_MODE 设置为 l5_local。")
+    from layers.layer4.planning.turn_planner import _instruction_timeout_seconds
+    from layers.layer4.review.output_review import _l5_timeout_seconds
     try:
         _instruction_timeout_seconds()
         _l5_timeout_seconds()
     except ValueError as exc:
         raise StartupError(str(exc)) from exc
 
-    if not any(os.environ.get(name) for name in (
+    if interactive and not any(os.environ.get(name) for name in (
         "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL",
     )):
         platform = input("选择 API 平台：1=DeepSeek 官方，2=阿里云百炼 [1]：").strip() or "1"
@@ -60,7 +62,7 @@ def configure_api() -> None:
 
     shared_key = get_api_key()
     key_name = "LLM_API_KEY" if os.environ.get("LLM_BASE_URL") or os.environ.get("LLM_MODEL") else "DEEPSEEK_API_KEY"
-    if not shared_key:
+    if not shared_key and interactive:
         shared_key = input(f"请输入共享 API 密钥 {key_name}（明文显示，请勿分享截图）：").strip()
     if not shared_key:
         raise StartupError(f"未提供 {key_name}，未启动会话。")
@@ -72,7 +74,7 @@ def configure_api() -> None:
         l4_url = os.environ.get("L4_LLM_BASE_URL", shared_url).strip().rstrip("/")
         if shared_url == l4_url:
             l4_key = shared_key
-        else:
+        elif interactive:
             l4_key = input("L4 使用不同 API 地址，请输入 L4_LLM_API_KEY（明文显示，请勿分享截图）：").strip()
     if not l4_key:
         raise StartupError("未提供 L4_LLM_API_KEY，未启动会话。")
@@ -114,11 +116,49 @@ def show_profile(pipeline, session_id: str) -> None:
         print("可用浏览器打开；对话后刷新查看更新。")
 
 
+def show_memory_status(pipeline, session_id: str) -> None:
+    memory = getattr(pipeline, "memory", None)
+    if memory is None or not getattr(memory, "enabled", False):
+        print("[跨周期记忆] 已关闭（MEMORY_ENABLED=false），本次不会读写历史。")
+        return
+    patient_ref = pipeline.get_patient_ref(session_id)
+    snapshot = pipeline.get_session_snapshot(session_id)
+    episodes = pipeline.list_patient_episodes(patient_ref)
+    print(f"[跨周期记忆] 患者标识：{patient_ref}；本期是第 {snapshot.cycle_index} 期；"
+          f"已有 {len(episodes)} 期历史")
+    print(f"  数据库：{memory.db_path}")
+    print(f"  外部文档：{memory.document_root}")
+    block = ((snapshot.prior_memory or {}).get("prompt_block") or "").strip()
+    if block:
+        first_line = block.splitlines()[0]
+        print(f"  本期已注入既往记忆 Prompt：{first_line}")
+    else:
+        print("  本期没有可召回的历史记忆。")
+
+
+def show_summary(pipeline, session_id: str) -> None:
+    summary = pipeline.get_episode_summary(session_id)
+    if summary is None:
+        print("[周期总结] 暂无可读取的总结（本期尚未结束，或 MEMORY_ENABLED=false）。")
+        return
+    print(f"\n[周期总结] 第 {summary.cycle_index} 期 · {summary.episode_id} · "
+          f"{summary.termination}")
+    print(summary.narrative)
+    for fact in summary.key_facts:
+        print(f"  · {fact}")
+    path = pipeline.get_memory_document_path(session_id)
+    if path is not None:
+        print(f"[周期总结文档] {path}")
+
+
 def run_session(pipeline) -> None:
+    from memory import MemoryStoreError
+
     outcome = pipeline.create_session()
     session_id = outcome.session_id
     print(f"会话：{session_id}")
-    print("会话状态仅保存在内存中，退出程序后不能从画像 HTML 恢复。")
+    print("会话状态保存在内存中；本期总结会写入 Memory 数据库和外部文档。")
+    show_memory_status(pipeline, session_id)
     print(HELP)
     show_outcome(outcome)
     show_profile(pipeline, session_id)
@@ -127,13 +167,26 @@ def run_session(pipeline) -> None:
         text = input("\n你：").strip()
         if not text:
             continue
-        if text == "/exit":
+        if text in {"/exit", "/end"}:
+            try:
+                outcome = pipeline.end_session(session_id, reason="patient_exit", detail=f"终端 {text}")
+            except MemoryStoreError:
+                print("疗程总结保存失败。请检查记忆存储后重试。")
+                continue
+            show_outcome(outcome)
+            show_summary(pipeline, session_id)
             break
         if text == "/help":
             print(HELP)
             continue
         if text == "/profile":
             show_profile(pipeline, session_id)
+            continue
+        if text == "/memory":
+            show_memory_status(pipeline, session_id)
+            continue
+        if text == "/summary":
+            show_summary(pipeline, session_id)
             continue
         if text == "/resume":
             if outcome.route != "PAUSED_BY_PATIENT":

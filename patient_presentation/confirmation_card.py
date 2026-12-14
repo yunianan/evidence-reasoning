@@ -55,8 +55,9 @@ def build_patient_confirmation(
         disclaimer=(
             "量表和系统整理只用于辅助了解情况，不能单独作为医学诊断，"
             "也不替代专业人员的面对面评估。"
+            if scale_summary else "这份整理用于核对你提供的信息，也不替代专业人员的评估。"
         ),
         next_step=(
-            f"如果信息基本准确，这份画像将交给下一层围绕{goals}进一步分析。"
+            f"如果信息基本准确，我们会围绕{goals}进一步了解。"
         ),
     )

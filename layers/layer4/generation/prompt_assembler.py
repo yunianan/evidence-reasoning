@@ -9,7 +9,7 @@ from layers.layer4.schemas.instructions import (
 )
 
 _SYSTEM_INTRO = (
-    "你是一名受过CBT训练的心理治疗师。你的唯一任务是把诊断层给出的治疗指令"
+    "你是一名受过CBT训练的心理治疗师。你的唯一任务是把治疗规划器给出的本轮指令"
     "翻译为自然、温暖、专业的治疗对话。\n"
     "你是语言生成引擎，不做任何临床推理：不诊断、不调整治疗方案、不评判指令。"
 )
@@ -72,7 +72,7 @@ def assemble_prompt(
     )
 
     user_parts = [
-        "【本轮指令】(L3)",
+        "【本轮治疗指令】(指令 L3)",
         f"目标：{turn.goal}",
         f"技术：{turn.technique}",
         f"禁止：{', '.join(turn.forbidden) if turn.forbidden else '无'}",

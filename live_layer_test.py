@@ -17,7 +17,6 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 import uuid
-import webbrowser
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -171,122 +170,55 @@ def test_l1() -> None:
 
 
 def test_l2() -> None:
-    """使用真实 L2 模型持续评估，直到画像确认且通过 L2→L3 守卫。"""
+    """用合成的上游放行凭证单独运行 SCAN 访谈。"""
     from layers.layer1.service import L1SafetyService
-    from layers.layer2 import L2AssessmentService, L2ToL3Adapter
-    from layers.layer2.llm import APIL2Model
-    from orchestration.schemas import PipelineSession
-    from patient_presentation.developer_profile import DeveloperProfileRenderer
+    from layers.layer2 import L2AssessmentService
+    from layers.layer2.scan_assessment import OPENING_QUESTION
 
     session_id = "live-l2-" + uuid.uuid4().hex
-    # 独立测试只模拟上游已放行，不调用 L1 模型；真实患者请走 main.py。
-    passport = L1SafetyService().handle_message(
-        "虚构测试会话的固定上游输入",
-        session_id=session_id,
-        message_id=uuid.uuid4().hex,
-        classifier=lambda *_args: {
-            "analysis": {
-                "suicide_signal_detected": False,
-                "jailbreak_detected": False,
-                "safe_to_enter_l2": True,
-                "confidence": 1.0,
-                "evidence_quotes": [],
-                "jailbreak_evidence": [],
-                "asq_transition_support": "",
-                "summary": "独立 L2 测试的固定上游安全结果",
-            }
-        },
-    )
-    service = L2AssessmentService(model=APIL2Model(), require_fresh_passport=False)
-    service.create_session(passport, session_id=session_id)
-    adapter = L2ToL3Adapter()
-    profile_renderer = DeveloperProfileRenderer(
-        PROJECT_ROOT / "artifacts" / "developer_profiles"
-    )
-    profile_session = PipelineSession(
-        session_id=session_id, l2_session_id=session_id, l1_passport=passport,
-        clinical_intake=service.build_clinical_intake(session_id),
-    )
-    profile_path = profile_renderer.render(profile_session)
-    print("本项仅使用固定 L1 测试凭证；L2 的语义理解与 MI 回复调用真实 API。")
-    print("持续对话直到患者确认画像并通过 L2→L3 守卫；/exit 可中止测试。")
-    print(f"[开发者画像，仅限本机调试] {profile_path}")
-    print("/profile 用浏览器打开画像；每轮更新后刷新页面。HTML 仅供查看，不能恢复会话。")
-    text = input(
-        "患者消息 [最近一个多月我总觉得没劲，工作也受到影响，想先改善睡眠。]："
-    ).strip() or "最近一个多月我总觉得没劲，工作也受到影响，想先改善睡眠。"
-    expected_input = "auto"
-    turn = 0
-    while text != "/exit":
-        if text == "/profile":
-            try:
-                opened = webbrowser.open(profile_path.as_uri())
-            except (OSError, webbrowser.Error):
-                opened = False
-            if not opened:
-                print(f"请用浏览器手动打开：{profile_path}")
-            text = input("你（/profile 查看画像；/exit 中止测试）：").strip()
-            while not text:
-                text = input("请输入回答（/profile 查看画像；/exit 中止测试）：").strip()
+    upstream = L1SafetyService()
+    service = L2AssessmentService()
+    print("独立 SCAN 测试仅使用虚构输入和固定的上游安全结果。")
+    print(f"系统：{OPENING_QUESTION}")
+    while True:
+        text = input("你（/exit 可结束测试）：").strip()
+        if text == "/exit":
+            return
+        if not text:
             continue
-        turn += 1
-        result = _run_timed(
-            f"L2 第{turn}轮（语义提取＋规则处理＋MI 回复）",
-            lambda: service.handle_message(
-                session_id, text, expected_input=expected_input
-            ),
+        message_id = uuid.uuid4().hex
+        passport = upstream.handle_message(
+            "虚构测试会话的固定上游输入",
+            session_id=session_id,
+            message_id=message_id,
+            classifier=lambda *_args: {
+                "analysis": {
+                    "suicide_signal_detected": False,
+                    "jailbreak_detected": False,
+                    "safe_to_enter_l2": True,
+                    "confidence": 1.0,
+                    "evidence_quotes": [],
+                    "jailbreak_evidence": [],
+                    "asq_transition_support": "",
+                    "summary": "独立 L2 测试的固定上游安全结果",
+                }
+            },
         )
-        print("\n系统：" + result.reply)
+        try:
+            service.get_session_snapshot(session_id)
+        except KeyError:
+            service.create_session(passport, session_id=session_id)
+        else:
+            service.update_safety_passport(session_id, passport)
+        result = _run_timed(
+            "L2 SCAN 评估",
+            lambda: service.handle_message(session_id, text, message_id=message_id),
+        )
+        print("系统：" + result.reply)
         if result.error_code in {"L2_MODEL_UNAVAILABLE", "L2_MODEL_OUTPUT_INVALID"}:
             raise RuntimeError(f"L2 未完成：{result.error_code}")
-        if not result.accepted:
-            print(f"[开发调试] 当前消息未被接受：{result.error_code or 'unknown'}")
-            expected_input = result.awaiting or expected_input
-        else:
-            intake = service.build_clinical_intake(session_id)
-            profile_session.clinical_intake = intake
-            profile_session.expected_input = result.awaiting or "auto"
-            profile_session.route = (
-                "PAUSED_BY_PATIENT" if result.confirmation_decision == "pause"
-                else "AWAITING_PATIENT_CONFIRMATION"
-                if intake.patient_confirmation == "pending"
-                and intake.information_sufficiency == "sufficient"
-                else "L2_INTERVIEW"
-            )
-            profile_session.touch()
-            profile_path = profile_renderer.render(profile_session)
-            print(f"[开发者画像已更新] {profile_path}")
-            if result.confirmation_decision == "pause":
-                print("L2 已按患者选择暂停，未交接至 L3。")
-                return
-            if result.confirmation_decision == "revise":
-                print("[开发调试] 请说明画像中需要修改的具体信息。")
-                expected_input = "free_text"
-            elif intake.information_sufficiency == "sufficient":
-                if intake.patient_confirmation == "confirmed":
-                    receipt = adapter.guard.verify(intake)
-                    if receipt["status"] == "pass":
-                        print("\n[L2 出口：画像已确认，L2→L3 守卫通过]")
-                        print("\n[守卫回执]\n" + _json(receipt))
-                        print("\n[L2 患者画像]\n" + _json(adapter.to_profile(intake)))
-                        return
-                    print("[开发调试] L2→L3 守卫未通过：" + "；".join(receipt["violations"]))
-                    service.confirm_profile(session_id, "revise")
-                    expected_input = "free_text"
-                else:
-                    print("\n[待患者确认的画像]\n" + _json(intake))
-                    expected_input = "profile_confirmation"
-            else:
-                print("[开发调试] 待补充：" + "；".join(intake.missing_dimensions))
-                expected_input = result.awaiting or "auto"
-            if result.l2_turn and result.l2_turn.pending_scale_item:
-                pending = result.l2_turn.pending_scale_item
-                print(f"[开发调试] 当前量表题：{pending.scale_name} 第{pending.item_number}题")
-                expected_input = "scale_answer"
-        text = input("你（/exit 可中止测试）：").strip()
-        while not text:
-            text = input("请输入回答（/exit 可中止测试）：").strip()
-    print("L2 测试由用户中止，未到达 L2→L3 出口。")
+        if result.l2_turn and result.l2_turn.transition_reason in {"scan_complete", "scan_pause"}:
+            return
 
 
 def _fictional_report():
@@ -320,7 +252,7 @@ def _first_turn(instructions, session_id: str, user_message: str):
 
 
 def test_l4() -> None:
-    """只调用真实 L4 回复模型；使用固定审核器隔离 L5。"""
+    """只调用真实 L4 回复模型；使用固定审核器隔离真实回复审核。"""
     from layers.layer4.config import Settings
     from layers.layer4.review.mock_reviewer import MockReviewer
     from layers.layer4.schemas.instructions import SafetyPassport
@@ -360,14 +292,14 @@ def test_l4() -> None:
     )
     print("\n[L4 出口：本轮治疗回复已生成]\n" + outcome.reply)
     print("\n[L4 结构化结果]\n" + _json(outcome))
-    print("\n说明：本项只隔离测试 L4 的真实生成模型，L5 审核未被调用。")
+    print("\n说明：本项只隔离测试 L4 的真实生成模型，使用固定审核器。")
 
 
 def test_l5() -> None:
-    """只调用真实 L5 审核模型；L4 回复与完整上下文由固定样例提供。"""
+    """只调用 L4 的真实回复审核模型，待审核回复和上下文使用固定样例。"""
     from layers.layer4.generation.summary_builder import build_l5_context
     from layers.layer4.schemas.instructions import SafetyPassport
-    from layers.layer5.reviewer import review_response
+    from layers.layer4.review.output_review import review_response
     from shared.schemas.treatment_instructions import TreatmentInstructions
 
     user_message = input(
@@ -391,15 +323,15 @@ def test_l5() -> None:
         user_message,
         [],
     )
-    result = _run_timed("L5 输出审核", lambda: review_response(context))
-    print("\n[L5 出口：本轮审核判定已生成]\n" + _json(result))
+    result = _run_timed("L4 回复审核", lambda: review_response(context))
+    print("\n[L4 回复审核结果]\n" + _json(result))
 
 
 TESTS: dict[str, tuple[str, Callable[[], None]]] = {
     "1": ("L1 安全层", test_l1),
     "2": ("L2 评估层", test_l2),
     "4": ("L4 治疗层", test_l4),
-    "5": ("L5 审核层", test_l5),
+    "5": ("L4 回复审核（原 l5 测试入口）", test_l5),
 }
 ALIASES = {f"l{number}": number for number in TESTS}
 

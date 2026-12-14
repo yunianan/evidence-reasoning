@@ -4,7 +4,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from layers.layer2.schemas import ClinicalIntake, ExpectedDialogueInput
-from layers.layer4.schemas.l3_report import DiagnosticReport
+from layers.layer4.schemas.l3_report import DiagnosticReport, RecommendedTherapy
 
 
 PipelineRoute = Literal[
@@ -20,6 +20,7 @@ PipelineRoute = Literal[
     "L4",
     "PAUSED_BY_PATIENT",
     "STOPPED",
+    "ENDED",
 ]
 
 ConfirmationDecision = Literal["continue", "revise", "pause"]
@@ -67,6 +68,8 @@ class PipelineSession(BaseModel):
     route: PipelineRoute = "L2_INTERVIEW"
     created_at: str = Field(default_factory=utc_now)
     updated_at: str = Field(default_factory=utc_now)
+    patient_ref: str | None = None
+    cycle_index: int = 1
     l2_session_id: str | None = None
     l4_session_id: str | None = None
     expected_input: ExpectedDialogueInput = "auto"
@@ -75,12 +78,27 @@ class PipelineSession(BaseModel):
     l1_passport: dict[str, Any] | None = None
     clinical_intake: ClinicalIntake | None = None
     diagnostic_report: DiagnosticReport | None = None
+    l4_treatment_plan: RecommendedTherapy | None = None
     l3_raw: dict[str, Any] | None = None
     pending_l5_review: dict[str, Any] | None = None
     patient_confirmation: PatientConfirmation | None = None
     stopped_reason: str = ""
     internal_flags: list[str] = Field(default_factory=list)
     latest_developer_profile_path: str | None = None
+    # 第五层汇总与 Memory：跨周期召回、轮次记录和落库回执。
+    prior_memory: dict[str, Any] | None = None
+    safety_events: list[dict[str, Any]] = Field(default_factory=list)
+    l4_turns: list[dict[str, Any]] = Field(default_factory=list)
+    l5_reviews: list[dict[str, Any]] = Field(default_factory=list)
+    episode_recorded: bool = False
+    episode_summary_id: str | None = None
+    memory_document_path: str | None = None
 
     def touch(self) -> None:
         self.updated_at = utc_now()
+
+
+RETRY_L1_MESSAGE = "retry_l1_message"
+RETRY_SCAN_MESSAGE = "retry_scan_message"
+RETRY_ICD10_FOLLOWUP = "retry_icd10_followup"
+RETRY_ICD10_START = "retry_icd10_start"

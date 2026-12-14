@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from shared.clinical_contract import CONTRACT_VERSION, ClinicalFact, DurationEvidence, FollowUpTask, StructuredFieldName
-from shared.clinical_profile import ClinicalProfile
+from shared.clinical_profile import ClinicalProfile, ScanProfile
 
 
 MIStage = Literal["engaging", "focusing", "evoking", "planning"]
@@ -231,12 +231,15 @@ class L2SessionState(BaseModel):
     session_id: str
     contract_version: str = CONTRACT_VERSION
     interview_date: str | None = None
+    scan_profile: ScanProfile | None = None
     clinical_facts: list[ClinicalFact] = Field(default_factory=list)
     follow_up_tasks: list[FollowUpTask] = Field(default_factory=list)
     current_stage: MIStage = "engaging"
     turn_index: int = 0
     safety_passport: dict[str, Any]
     active_safety_controls: list[str] = Field(default_factory=list)
+    # 既往周期的只读记忆（由第五层汇总生成）；不是患者事实，不能写入证据。
+    prior_memory: dict[str, Any] | None = None
     messages: list[dict[str, str]] = Field(default_factory=list)
     consumed_l1_message_ids: list[str] = Field(default_factory=list)
     symptoms: dict[str, SymptomEvidence] = Field(default_factory=dict)
@@ -302,6 +305,7 @@ class ClinicalIntake(BaseModel):
     session_id: str
     contract_version: str = CONTRACT_VERSION
     interview_date: str | None = None
+    scan_profile: ScanProfile | None = None
     clinical_facts: list[ClinicalFact] = Field(default_factory=list)
     follow_up_tasks: list[FollowUpTask] = Field(default_factory=list)
     current_stage: MIStage

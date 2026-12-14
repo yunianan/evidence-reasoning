@@ -37,6 +37,9 @@ class L1SafetyService:
     def snapshot(self, session_id: str) -> L1SessionState:
         return self._sessions[session_id].model_copy(deep=True)
 
+    def restore(self, state: L1SessionState) -> None:
+        self._sessions[state.session_id] = state
+
     def _state(self, session_id: str) -> L1SessionState:
         if session_id not in self._sessions:
             self._sessions[session_id] = L1SessionState(session_id=session_id)

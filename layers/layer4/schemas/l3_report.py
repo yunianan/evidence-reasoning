@@ -78,7 +78,8 @@ class ICD10ClinicalReview(BaseModel):
     secondary_codes: list[str] = Field(default_factory=list)
     rationale: str = Field(min_length=1)
     severity_level: int = Field(ge=1, le=3, strict=True)
-    therapy: RecommendedTherapy
+    # 复核人员可另附既有治疗计划，由编排器直接转交 L4。
+    therapy: RecommendedTherapy | None = None
 
 
 class L3ValidationCheck(BaseModel):
@@ -96,7 +97,7 @@ class L3ValidationReceipt(BaseModel):
 
 
 class DiagnosticReport(BaseModel):
-    """接口三。将经复核的 WHO ICD-10 诊断与治疗指令交给 L4。"""
+    """接口三。将经复核的 WHO ICD-10 诊断及证据交给 L4。"""
 
     diagnostic_standard: Literal["WHO ICD-10"]
     icd10_catalog_id: str = ""

@@ -26,3 +26,6 @@ class L2SessionStore:
     def snapshot(self, session_id: str) -> L2SessionState:
         return deepcopy(self.get(session_id))
 
+    def discard(self, session_id: str) -> None:
+        self._sessions.pop(session_id, None)
+

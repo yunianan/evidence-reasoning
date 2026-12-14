@@ -6,9 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from layers.layer3.instructions.instruction_generator import InstructionGenerator
-from layers.layer3.output_validator import L3OutputValidator
-from layers.layer3.instructions.turn_planner import (
+from layers.layer4.planning.instruction_generator import InstructionGenerator
+from layers.layer4.planning.turn_planner import (
     APITreatmentPlanner,
     TreatmentPlanningAPIError,
     TreatmentPlanningOutputInvalid,
@@ -62,7 +61,7 @@ def test_static_anchor_preserves_evidence_and_separate_scores(raw):
         "key_narratives": [{"kind": "triggering_situation", "value": "收到邮件后崩溃", "sources": ["e3"]}],
         "patient_goals": ["恢复工作"],
     }
-    bundle = InstructionGenerator().generate(raw, profile)
+    bundle = InstructionGenerator().generate(raw, profile, raw["recommended_therapy"])
     assert bundle.L2.scale_scores["Y-BOCS"] == 18
     assert bundle.L2.core_beliefs == ["我不够好"]
     assert bundle.L2.cognitive_patterns == profile["cognitive_patterns"]
@@ -91,14 +90,17 @@ def test_two_rounds_use_new_context_but_reuse_static_instructions(service):
     assert "不播报内部阶段" in service.backend.calls[-1][0].content
 
 
-def test_api_planner_uses_context_and_schema(monkeypatch, service):
+@pytest.mark.parametrize("include_examples", [False, True])
+def test_api_planner_uses_context_and_schema(monkeypatch, service, include_examples):
+    synthetic_examples = [{"dialog_id": "synthetic-01", "dialog": [{"role": "client", "content": "Fictional example."}]}] if include_examples else []
+    monkeypatch.setattr("layers.layer4.planning.turn_planner._FEW_SHOT_DIALOGUES", json.dumps(synthetic_examples))
     monkeypatch.delenv("L3_INSTRUCTION_TIMEOUT_SECONDS", raising=False)
     captured = []
     def fake_api(prompt, **kwargs):
         captured.append((prompt, kwargs))
         context = json.loads(prompt.split("输入数据：\n", 1)[1])
         return "```json\n" + ControlledTreatmentModel().propose(context).model_dump_json() + "\n```"
-    monkeypatch.setattr("layers.layer3.instructions.turn_planner.ask_llm", fake_api)
+    monkeypatch.setattr("layers.layer4.planning.turn_planner.ask_llm", fake_api)
     planner = TurnInstructionPlanner(APITreatmentPlanner(model="test-planner"))
     sd = service.store.get("s")
     turn = planner.plan(session_id="s", instructions=sd.instructions(), records=[], user_message="工作压力", safety={})
@@ -106,11 +108,19 @@ def test_api_planner_uses_context_and_schema(monkeypatch, service):
     assert captured[0][1] == {"model": "test-planner", "temperature": 0, "timeout": 60.0}
     assert "禁止重新诊断" in captured[0][0]
     assert "allowed_techniques" in captured[0][0]
+    if include_examples:
+        example_text, current_text = captured[0][0].split("参考对话：\n", 1)[1].split("\n\n输入数据：\n", 1)
+        assert json.loads(example_text) == synthetic_examples
+    else:
+        assert "synthetic-01" not in captured[0][0]
+        current_text = captured[0][0].split("输入数据：\n", 1)[1]
+    assert json.loads(current_text)["sources"] == {"turn:1:user": "工作压力"}
+    assert turn.evidence == [SourceQuote(source_id="turn:1:user", quote="工作压力")]
 
 
 @pytest.mark.parametrize("response", ["not json", "{}", "[]", '{"goal":null}', "```json\n{\n```"])
 def test_bad_api_response_fails_closed(monkeypatch, response, service):
-    monkeypatch.setattr("layers.layer3.instructions.turn_planner.ask_llm", lambda *a, **kw: response)
+    monkeypatch.setattr("layers.layer4.planning.turn_planner.ask_llm", lambda *a, **kw: response)
     sd = service.store.get("s")
     with pytest.raises(TreatmentPlanningOutputInvalid):
         TurnInstructionPlanner().plan(session_id="s", instructions=sd.instructions(), records=[], user_message="难过", safety={})
@@ -120,7 +130,7 @@ def test_bad_api_response_fails_closed(monkeypatch, response, service):
 def test_api_timeout_fails_closed(monkeypatch, service):
     def timeout(*args, **kwargs):
         raise TimeoutError("timeout")
-    monkeypatch.setattr("layers.layer3.instructions.turn_planner.ask_llm", timeout)
+    monkeypatch.setattr("layers.layer4.planning.turn_planner.ask_llm", timeout)
     sd = service.store.get("s")
     with pytest.raises(TreatmentPlanningAPIError):
         TurnInstructionPlanner().plan(session_id="s", instructions=sd.instructions(), records=[], user_message="难过", safety={})
@@ -128,7 +138,7 @@ def test_api_timeout_fails_closed(monkeypatch, service):
 
 
 def test_instruction_timeout_can_be_overridden(monkeypatch, service):
-    monkeypatch.setenv("L3_INSTRUCTION_TIMEOUT_SECONDS", "90")
+    monkeypatch.setenv("L4_PLANNING_TIMEOUT_SECONDS", "90")
     captured = {}
 
     def fake_api(prompt, **kwargs):
@@ -136,7 +146,7 @@ def test_instruction_timeout_can_be_overridden(monkeypatch, service):
         context = json.loads(prompt.split("输入数据：\n", 1)[1])
         return ControlledTreatmentModel().propose(context).model_dump_json()
 
-    monkeypatch.setattr("layers.layer3.instructions.turn_planner.ask_llm", fake_api)
+    monkeypatch.setattr("layers.layer4.planning.turn_planner.ask_llm", fake_api)
     sd = service.store.get("s")
     TurnInstructionPlanner().plan(
         session_id="s",
@@ -196,10 +206,11 @@ def test_plugin_guidance_sent_only_for_activated_plugin(service):
 
 
 @pytest.mark.parametrize("field,value", [("primary", "F41.1"), ("candidate_confidence", .01), ("verifier_score", .01), ("plugins", ["EMDR"])])
-def test_l3_static_validation_detects_inconsistent_anchor(raw, field, value):
+def test_legacy_receipt_detects_modified_anchor(raw, field, value):
     raw["instructions"]["L2"][field] = value
-    receipt = L3OutputValidator().validate(raw)
-    assert any(item["rule_id"] == "V3-TREATMENT-INSTRUCTIONS" and item["status"] == "fail" for item in receipt["checks"])
+    service = L4Service(Settings(_env_file=None), backend=RecordingBackend(), reviewer=MockReviewer())
+    with pytest.raises(ValueError, match="INTEGRITY"):
+        service.create_session(SessionRequest(report=DiagnosticReport.model_validate(raw)))
 
 
 def test_integrity_guard_covers_final_instructions(raw):
@@ -270,7 +281,7 @@ def test_top_pipeline_replans_each_round_without_rediagnosis(monkeypatch, tmp_pa
     pipeline.icd10_tree_factory = unexpected_diagnosis
     assert "小行动" in pipeline.handle_message(sid, "我很在意工作").reply
     assert "小行动" in pipeline.handle_message(sid, "今天的邮件让我想起上次失败").reply
-    calls = pipeline.instruction_planner.model.calls
+    calls = pipeline.l4.turn_planner.model.calls
     assert len(calls) == 2
     assert calls[1]["progress"][0]["user_message"] == "我很在意工作"
     sd = pipeline.l4.store.get(sid)
@@ -281,7 +292,7 @@ def test_top_pipeline_replans_each_round_without_rediagnosis(monkeypatch, tmp_pa
     assert len(calls) == 2
 
 
-def test_top_pipeline_model_failure_does_not_call_l4_or_commit_progress(monkeypatch, tmp_path, raw):
+def test_l4_planning_failure_does_not_generate_or_commit_progress(monkeypatch, tmp_path, raw):
     from tests.test_top_level_orchestrator import _safe_passport, _orchestrator
     monkeypatch.setattr("orchestration.orchestrator.safety_detect", _safe_passport)
     pipeline = _orchestrator(tmp_path)
@@ -289,9 +300,9 @@ def test_top_pipeline_model_failure_does_not_call_l4_or_commit_progress(monkeypa
     pipeline._start_l4(pipeline.store.get("failure"), DiagnosticReport.model_validate(raw))
     def unavailable(context):
         raise TreatmentPlanningUnavailable("模型超时")
-    monkeypatch.setattr(pipeline.instruction_planner.model, "propose", unavailable)
+    monkeypatch.setattr(pipeline.l4.turn_planner.model, "propose", unavailable)
     def unexpected_l4(*args, **kwargs):
-        raise AssertionError("无合法指令时不得调用 L4")
+        raise AssertionError("无合法指令时不得调用 L4 回复生成")
     monkeypatch.setattr(pipeline.l4, "handle_turn", unexpected_l4)
     result = pipeline.handle_message("failure", "仍然很困扰")
     assert "本轮未进入治疗生成" in result.reply

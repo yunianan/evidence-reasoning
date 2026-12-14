@@ -2,9 +2,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from layers.layer2.scales.catalog import SCALE_CATALOG
 from layers.layer2.schemas import ClinicalIntake
+from shared.clinical_profile import scan_handoff_directions
 from shared.l2_l3_contract import L2_L3_REQUIRED_DIAGNOSTIC_FIELDS, requirement_value
+
+
+# 仅用于校验已保存画像中的逐题分值。
+SAVED_SCALE_MAXIMA = {
+    "PHQ-9": (3,) * 9,
+    "GAD-7": (3,) * 7,
+    "PCL-5": (4,) * 20,
+    "Y-BOCS": (4,) * 10,
+    "ISI": (4,) * 7,
+    "MDQ": (1,) * 14 + (3,),
+}
 
 
 class L2ExitGuardError(ValueError):
@@ -23,21 +34,21 @@ class L2ExitGuard:
 
         if intake.information_sufficiency != "sufficient":
             violations.append("患者画像信息不足")
-        if intake.patient_confirmation != "confirmed":
-            violations.append("患者尚未确认画像")
-        if intake.missing_dimensions:
-            violations.append("仍有未完成的信息维度")
-
-        for requirement in L2_L3_REQUIRED_DIAGNOSTIC_FIELDS:
-            value = requirement_value(intake.diagnostic_context, requirement.field)
-            if value is None:
-                violations.append(f"缺少L3必需字段：{requirement.missing_label}")
-                continue
-            sources = intake.diagnostic_context.sources.get(requirement.field, [])
-            if not sources and not (requirement.field == "symptom_duration_days" and intake.diagnostic_context.duration_evidence):
-                violations.append(
-                    f"L3必需字段 {requirement.field} 缺少证据"
-                )
+        if intake.scan_profile is not None:
+            self._verify_scan_profile(intake, evidence_by_id, violations)
+        else:
+            if intake.patient_confirmation != "confirmed":
+                violations.append("患者尚未确认画像")
+            if intake.missing_dimensions:
+                violations.append("仍有未完成的信息维度")
+            for requirement in L2_L3_REQUIRED_DIAGNOSTIC_FIELDS:
+                value = requirement_value(intake.diagnostic_context, requirement.field)
+                if value is None:
+                    violations.append(f"缺少L3必需字段：{requirement.missing_label}")
+                    continue
+                sources = intake.diagnostic_context.sources.get(requirement.field, [])
+                if not sources and not (requirement.field == "symptom_duration_days" and intake.diagnostic_context.duration_evidence):
+                    violations.append(f"L3必需字段 {requirement.field} 缺少证据")
 
         for duration in intake.diagnostic_context.duration_evidence:
             if not duration.evidence_refs or any(ref not in evidence_by_id or duration.raw_span not in evidence_by_id[ref].quote
@@ -92,19 +103,18 @@ class L2ExitGuard:
         for name, result in intake.scale_results.items():
             if result.status != "completed":
                 continue
-            definition = SCALE_CATALOG.get(name)
-            if definition is None:
+            maxima = SAVED_SCALE_MAXIMA.get(name)
+            if maxima is None:
                 violations.append(f"未知量表：{name}")
                 continue
-            expected_items = set(range(1, len(definition.items) + 1))
+            expected_items = set(range(1, len(maxima) + 1))
             if set(result.items) != expected_items:
                 violations.append(f"{name} 量表题目不完整")
                 continue
             for number, score in result.items.items():
-                item = definition.items[number - 1]
-                if not item.min_score <= score <= item.max_score:
+                if not 0 <= score <= maxima[number - 1]:
                     violations.append(f"{name} 第{number}题分值越界")
-            expected_score = definition.total_score(result.items)
+            expected_score = sum(result.items[number] for number in (range(1, 14) if name == "MDQ" else expected_items))
             if result.score != expected_score:
                 violations.append(f"{name} 总分与逐题分值不一致")
             if not set(result.evidence_ids).issubset(evidence_ids):
@@ -165,7 +175,7 @@ class L2ExitGuard:
                 violations.append("改变动机评分引用了不存在的证据")
 
         conflicts = intake.diagnostic_context.evidence_conflicts or []
-        if any(item.get("resolved") is not True for item in conflicts):
+        if intake.scan_profile is None and any(item.get("resolved") is not True for item in conflicts):
             violations.append("存在未解决的证据冲突")
 
         return {
@@ -174,6 +184,31 @@ class L2ExitGuard:
             "violations": violations,
             "evidence_node_count": len(evidence_ids),
         }
+
+    @staticmethod
+    def _verify_scan_profile(intake, evidence_by_id, violations):
+        profile = intake.scan_profile
+        if not scan_handoff_directions(profile, intake.flags) or intake.patient_confirmation == "paused":
+            violations.append("缺少画像已完成的访谈方向，或患者已暂停")
+        if len({direction.branch for direction in profile.directions}) != len(profile.directions):
+            violations.append("SCAN 画像含重复方向")
+        fields = list(profile.common_fields)
+        scoped_evidence = []
+        for direction in profile.directions:
+            fields.extend(direction.fields)
+            scoped_evidence.extend((f"directions.{direction.branch}", row) for row in direction.evidence)
+        for field in fields:
+            scoped_evidence.extend((field.field, row) for row in field.observations)
+        for target, observation in scoped_evidence:
+            node = evidence_by_id.get(observation.evidence_id)
+            if (node is None or node.target_path != f"scan_profile.{target}"
+                    or node.source_type != "patient_message" or not node.quote.strip()):
+                violations.append(f"SCAN 画像字段 {target} 缺少匹配的患者证据")
+            if observation.context:
+                context_node = evidence_by_id.get(observation.context_evidence_id)
+                if (context_node is None or context_node.target_path != f"scan_profile.{target}"
+                        or context_node.source_type != "patient_message" or context_node.quote != observation.context):
+                    violations.append(f"SCAN 画像字段 {target} 缺少匹配的时间或情境证据")
 
     def assert_valid(self, intake: ClinicalIntake) -> dict[str, Any]:
         result = self.verify(intake)

@@ -54,7 +54,27 @@ def anxiety_items(a, tree, page, section, context):
     return [a.node(f'{tree}.symptom_{i}', f'{context}，是否有{zh}？', page, section, f'B({i})', en+'.') for i,(zh,en) in enumerate(ANXIETY,1)]
 
 
+RESEARCH_TREE_IDS = (
+    'gad', 'panic', 'social', 'depression', 'ocd', 'ptsd',
+)
+
+
 def build_catalog():
+    """Current six-domain research scope; saved older sessions keep their snapshots."""
+    catalog = _build_source_catalog()
+    allowed = set(RESEARCH_TREE_IDS)
+    catalog['id'] = 'WHO-ICD10-6-v1'
+    catalog['entries'] = [e for e in catalog['entries'] if e['tree_id'] in allowed]
+    catalog['targets'] = [t for t in catalog['targets'] if t['tree_id'] in allowed]
+    catalog['nodes'] = {
+        key: node for key, node in catalog['nodes'].items()
+        if (key.removeprefix('entry.') if key.startswith('entry.') else key.split('.')[0]) in allowed
+    }
+    return catalog
+
+
+def _build_source_catalog():
+    """Full source material for historical regression; not the active research scope."""
     a=Author()
     # Generalized anxiety: the DCR uses FOUR of 22, including an autonomic item.
     a.entry('gad','广泛性焦虑障碍','是否存在持续紧张、担忧或不祥预感，值得进入此路径核对？',95,'F41.1 A',
@@ -249,10 +269,16 @@ def build_depression(a):
         'delusions or hallucinations, other than those listed as typically schizophrenic in criterion G1(1)b, c, and d for F20.0-F20.3 (i.e. delusions other than those that are completely impossible or culturally inappropriate and hallucinations that are not in the third person or giving a running commentary);')
     stupor=a.node('depression.stupor','现有症状及相关资料是否支持存在抑郁性木僵？',84,'F32.3','D(2)','depressive stupor.',clinical=True)
     base=ALL(dur,no_mania,cause)
+    psychotic=ANY(psych,stupor)
+    # Establish the minimum episode and rule out a dead-end severe branch.
+    # Recurrence and the exact supported severity can be resolved after handoff.
+    a.entries[-1]['handoff_when']=ALL(
+        base,K(2,core),K(4,core+sx),ANY(NOT(severe),no_psych,ALL(no_schiz,psychotic))
+    )
     for prefix,hist in [('F32',NOT(history)),('F33',history)]:
         name='抑郁发作' if prefix=='F32' else '复发性抑郁障碍，当前发作'
         for suffix,label,exp in [('0','轻度',mild),('1','中度',moderate),('2','重度不伴精神病性症状',ALL(severe,no_psych)),
-                                 ('3','重度伴精神病性症状',ALL(severe,no_schiz,ANY(psych,stupor)))]:
+                                  ('3','重度伴精神病性症状',ALL(severe,no_schiz,psychotic))]:
             a.target('depression',prefix+'.'+suffix,name+'：'+label,ALL(base,hist,exp),
                      note='按当前发作分级；不自动补充可选的躯体综合征或心境协调性第五位编码。F32 的非复发路由是为互斥输出设置的分类分支。')
 
