@@ -18,7 +18,7 @@ from pydantic import BaseModel
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-OUTPUT = PROJECT_ROOT / "docs" / "layer-schema-reference.md"
+OUTPUT = PROJECT_ROOT / "tests" / "fixtures" / "layer-schema-reference.md"
 
 SECTIONS = {
     "L1：安全入口": [

@@ -2,12 +2,11 @@
 
 基于五层认知架构的心理评估与治疗对话项目，将信息采集、诊断推理、治疗语言生成和输出审核分开。
 
-各层当前 Schema、字段类型、必填项、默认值和约束见 [L1–L5 Schema 参考](docs/layer-schema-reference.md)。该文档从实际代码生成，Schema 改动后必须同步生成，并由自动化测试检查一致性。
+各层当前 Schema、字段类型、必填项、默认值和约束见 [L1–L5 Schema 参考](tests/fixtures/layer-schema-reference.md)。该文档从实际代码生成，Schema 改动后必须同步生成，并由自动化测试检查一致性。
 
 `main.py` 的诊断阶段使用 [WHO ICD-10 六入口决策树](icd10_tree/catalog.py)。
 新会话在 L2 使用 WHO SCAN 采集患者原话、初步方向和待澄清项。有具体时间、情境或发作证据的方向先用 ICD-10 树核对必需条件，缺少必需证据时在补充评估中追问。通过的方向及已核对证据交给 L3，继续核对分级、复发史等剩余项，产生携带编码、证据支持度、原文出处和患者证据的候选，供人工复核。树引擎随仓库提供，出处记录保留参考扫描件的页码和校验值。WHO 出版物见 [1993 年研究诊断标准](https://www.who.int/publications/i/item/9241544554) 和 [1992 年临床描述与诊断指南](https://www.who.int/publications-detail-redirect/9241544228)。
 
-旧流程的候选处理与终验规则见 [CLINICR 内部诊断流程](docs/clinicr-reuse-notes.md)。
 
 **本地完整系统入口是根目录 `main.py`。** 在 VS Code 中运行它即可输入自然语言，不需要分别启动五层服务，也不需要手动填写患者画像或诊断 JSON。
 
@@ -211,7 +210,6 @@ L4 治疗轮次、L5 审核统计、可追溯引用和下期 Prompt。它同时�
   `/exit` 也会先保存本期总结。
 - **配置**：`MEMORY_ENABLED`、`MEMORY_DB_PATH`、`MEMORY_DOC_DIR`、`MEMORY_PATIENT_REF`。
 
-完整设计、字段表、数据库结构、Prompt 规则与限制见 [`docs/l5-episode-memory.md`](docs/l5-episode-memory.md)。
 
 ## 仓库结构
 
@@ -241,7 +239,6 @@ L4 治疗轮次、L5 审核统计、可追溯引用和下期 Prompt。它同时�
 ├── tools/
 │   └── verify_interfaces.py # 层间接口契约验证，使用受控 API 替身
 ├── tests/                   # 终端入口、各层单元测试和五层集成测试
-└── docs/                    # 设计文档与实现计划
 ```
 
 ## 层间接口与输出检查
